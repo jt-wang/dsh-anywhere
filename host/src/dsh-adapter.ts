@@ -682,7 +682,8 @@ export class DshAdapter implements HostAdapter {
       // only within this bounded list operation, never across requests.
       const paths = new Map<string, Promise<string | undefined>>();
       for (const row of rows.items) {
-        if (row.origin === 'subagent' || archived.has(row.sessionId)) continue;
+        // Desktop's sidebar hides subagents and, from 0.2.3-alpha.3, side conversations (dsh-client-ui-workspace sessionVisible).
+        if (row.origin === 'subagent' || row.origin === 'side' || archived.has(row.sessionId)) continue;
         const workspace = await this.workspace(row.cwd, workspaces, paths);
         if (workspace) sessions.push(this.toSession(row, workspace));
       }

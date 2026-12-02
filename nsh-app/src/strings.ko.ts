@@ -41,6 +41,9 @@ export const KO: Strings = {
   allow: '허용', reject: '거부', allowTool: (tool: string) => `${tool} 사용을 허용할까요?`, sendAnswer: '답변 보내기', otherAnswer: '다른 답변', yourAnswer: '내 답변', waiting: '응답 대기 중',
   answerReady: '답변 완료', turnFailed: '오류로 중지됨',
   turnError: '이번 턴이 실패했습니다', taskStopped: '작업이 중지되었습니다',
+  stopped: '중지됨', resend: '다시 보내기', recovery: {
+    auth: '컴퓨터의 DSH 모델 제공업체 설정에서 API 키를 업데이트한 뒤 다시 보내세요.', quota: '한도가 초기화될 때까지 기다리거나 다른 모델을 선택한 뒤 다시 보내세요.',
+    signedOut: '컴퓨터의 DSH에서 DeepSeek에 로그인한 뒤 다시 보내세요.', interrupted: '다시 보내면 처음부터 시작합니다.', other: '메시지를 다시 보내세요. 계속 실패하면 모델을 바꿔 보세요.' },
   failure: { auth: 'API 키가 올바르지 않습니다', quota: '요청 한도를 모두 사용했습니다.', accountSignedOut: 'DeepSeek에서 로그아웃하여 중지되었습니다.',
     interrupted: '이 턴이 끝나기 전에 DSH 프로세스가 종료되어(예: 강제 종료, 충돌, 종료 시간 초과) DSH를 다시 시작할 때 턴을 닫았습니다. 완료되지 않은 도구 호출의 결과는 알 수 없습니다.',
     accountSignInRequired: 'DeepSeek에 로그인하고 요청 대상이 계정 인증을 지원하는지 확인하세요.' }, needsDecision: '에이전트가 결정을 기다리고 있습니다', watchingTitle: (n: number) => n === 1 ? '에이전트가 작업 중입니다' : `에이전트 ${n}개가 작업 중입니다`,

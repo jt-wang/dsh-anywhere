@@ -51,6 +51,9 @@ const EN = {
   answerReady: 'Answer ready', turnFailed: 'Stopped with an error',
   /** A turn's end as Desktop's turn-error row words it (dsh-client-ui-chat `message.turnError`, `message.failure.*`). */
   turnError: 'This turn failed', taskStopped: 'Task stopped',
+  stopped: 'Stopped', resend: 'Resend', recovery: {
+    auth: 'Update the API key in DSH’s model provider settings on the computer, then resend.', quota: 'Wait for the quota to reset or choose another model, then resend.',
+    signedOut: 'Sign in to DeepSeek in DSH on the computer, then resend.', interrupted: 'Resend to start again.', other: 'Resend to try again. If it keeps failing, switch the model.' },
   failure: { auth: 'API key is invalid', quota: 'Request quota exhausted.', accountSignedOut: 'Stopped because you signed out of DeepSeek.',
     interrupted: 'The DSH process exited before this turn finished (for example, it was killed, crashed, or timed out while shutting down), so the turn was closed when DSH restarted. Unfinished tool calls have unknown outcomes.',
     accountSignInRequired: 'Sign in to DeepSeek and ensure the request destination supports account authentication.' }, needsDecision: 'Agent needs your decision', watchingTitle: (n: number) => n === 1 ? 'An agent is working' : `${n} agents are working`,
@@ -249,6 +252,9 @@ const RU: Strings = {
   allow: 'Разрешить', reject: 'Отклонить', allowTool: (tool: string) => `Разрешить ${tool}?`, sendAnswer: 'Отправить ответ', otherAnswer: 'Другой ответ', yourAnswer: 'Ваш ответ', waiting: 'Ждёт вас',
   answerReady: 'Ответ готов', turnFailed: 'Остановился с ошибкой',
   turnError: 'Ход завершился ошибкой', taskStopped: 'Задача остановлена',
+  stopped: 'Остановлено', resend: 'Отправить снова', recovery: {
+    auth: 'Обновите API-ключ в настройках провайдера моделей DSH на компьютере и отправьте сообщение снова.', quota: 'Дождитесь сброса квоты или выберите другую модель и отправьте сообщение снова.',
+    signedOut: 'Войдите в DeepSeek в DSH на компьютере и отправьте сообщение снова.', interrupted: 'Отправьте сообщение снова, чтобы начать заново.', other: 'Отправьте сообщение снова. Если ошибка повторяется, выберите другую модель.' },
   failure: { auth: 'API-ключ недействителен', quota: 'Квота запросов исчерпана.', accountSignedOut: 'Остановлено, потому что вы вышли из аккаунта DeepSeek.',
     interrupted: 'Процесс DSH завершился до конца этого хода (например, его принудительно остановили, он упал или не успел закрыться), поэтому ход закрыт при перезапуске DSH. Результаты незавершённых вызовов инструментов неизвестны.',
     accountSignInRequired: 'Войдите в DeepSeek и убедитесь, что адрес запроса поддерживает вход через аккаунт.' }, needsDecision: 'Агент ждёт вашего решения', watchingTitle: (n: number) => n === 1 ? 'Агент работает' : `Работают агенты: ${n}`,

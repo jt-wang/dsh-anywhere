@@ -315,10 +315,23 @@ test('the failure reads as Desktop words it: AUTH is an invalid key, a sign-out 
     { title: 'This turn failed', message: 'socket hang up', code: 'NETWORK' },
     { title: 'Task stopped', message: 'Stopped because you signed out of DeepSeek.', code: 'ACCOUNT_SIGNED_OUT' },
     { title: 'Task stopped', message: 'The DSH process exited before this turn finished (for example, it was killed, crashed, or timed out while shutting down), so the turn was closed when DSH restarted. Unfinished tool calls have unknown outcomes.' },
-    { title: 'Task stopped', message: '' },
+    { title: 'Stopped', message: '' },
     { title: 'This turn failed', message: 'Request quota exhausted.', code: 'QUOTA' },
   ])
   expect(failureCopy(fold.rows().find((r) => r.kind === 'failure')!, 'ru').title).toBe('Ход завершился ошибкой')
+})
+
+test('only the text-only starting prompt of this turn is eligible for resend', () => {
+  const fold = new Fold()
+  for (const [starter, expected] of [
+    [user('original', 'Start here'), 'original'],
+    [user('trigger', 'Timer fired', 'schedule'), undefined],
+    [ev('user/message', { id: 'photo', source: { kind: 'user' }, content: [{ type: 'text', text: 'Compare this' }, { type: 'image', attachment: { attachmentId: 'image' } }] }), undefined],
+  ] as const) {
+    fold.apply(snapshot([ev('turn/start', { turn: 1 }), starter, ev('step/start', { step: 2 }), user('later', 'Not the starter'), ev('turn/end', { reason: { kind: 'aborted', reason: { kind: 'user' } } })]))
+    const row = fold.rows().at(-1)
+    expect(row?.kind === 'failure' && row.promptId).toBe(expected)
+  }
 })
 
 test('a sent message\'s row keeps the request id it was sent with, so the phone finds its own message', () => {

@@ -101,9 +101,6 @@ final class HeaderButtonsTests: XCTestCase {
         screenshot("chats-header")
     }
 
-    // Where a tap on a header button counts, measured on iOS 26.5: the bar item takes touches in a 36 pt band, so the
-    // 36 pt button is all of it, edge to edge; its 6 pt hit slop reaches only sideways. 0.1.21's 44 pt button drew 8 pt
-    // below that band, where a tap did nothing.
     private func tapAt(x: CGFloat, y: CGFloat) {
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
     }
@@ -156,6 +153,37 @@ final class HeaderButtonsTests: XCTestCase {
         tapAt(x: f.midX, y: f.maxY - 2)
         _ = try require("start-chat")
         screenshot("new-chat-from-edge")
+    }
+
+    private func checkHeaderTarget(_ id: String, opens destination: String) throws {
+        let frame = try require(id).frame
+        XCTAssertEqual(frame.size, CGSize(width: 36, height: 36), "Keep the compact visual button")
+        let opened = element(destination)
+        for (edge, x, y) in [("right", frame.maxX + 4, frame.midY), ("left", frame.minX - 4, frame.midY),
+                             ("top", frame.midX, frame.minY - 4), ("bottom", frame.midX, frame.maxY + 4)] {
+            XCTAssertFalse(opened.exists)
+            tapAt(x: x, y: y)
+            XCTAssertTrue(opened.waitForExistence(timeout: 5), "Tap 4 pt outside the \(edge) edge of \(id) \(frame) did not open \(destination)")
+            tapAt(x: 30, y: id == "new-chat" ? 130 : app.frame.height - 120)
+            expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: opened)
+            waitForExpectations(timeout: 5)
+        }
+    }
+
+    func testHomeMenuHas44PointTarget() throws {
+        try sample()
+        try checkHeaderTarget("more", opens: "menu-settings")
+    }
+
+    func testNewChatHas44PointTarget() throws {
+        try sample()
+        try checkHeaderTarget("new-chat", opens: "start-chat")
+    }
+
+    func testChatMenuHas44PointTarget() throws {
+        try sample()
+        try require("session-try-fix").tap()
+        try checkHeaderTarget("chat-more", opens: "menu-files")
     }
 
     func testHomeMenuOpensSchedules() throws {

@@ -11,7 +11,7 @@ var lastFailureOf = connectmobile.LastFailure
 
 // DialMs is how long a connection through the handle's forward may take before it ends: TailPocket's
 // forward bounds each dial by max(20 s, routes × 10 s), routes being Tailcat and every route the
-// computer's Link names (docs/PROTOCOL.md of tailpocket v0.3.6, connectphone Session.Forward). The
+// computer's Link names (docs/PROTOCOL.md of tailpocket v0.4.0, connectphone Session.Forward). The
 // Link counts every route it names, so this is never shorter than the forward's own bound; the app
 // waits at least this long before it gives up, or TailPocket records the dial it gave up on as
 // no-answer. 20000 for a handle connectmobile.Connect did not return.

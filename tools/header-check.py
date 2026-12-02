@@ -189,13 +189,19 @@ def trace(xml):
     return [(w, int(t)) for w, t in (item.split("@") for item in (node.get("text") or "").split())]
 
 
+def screen(folder, name):
+    """Where the screenshot the probe took of a covered screen is, before the marker is judged."""
+    shot = folder / f"{name}.screen.png"
+    return [f"the screen then: {shot.name}"] if shot.exists() else []
+
+
 def double_tap(folder, name):
     """What is wrong with the probe's double tap at the `name` marker, or nothing."""
     js = folder / f"{name}.double.json"
     marker = folder / f"{name}.xml"
     seen = environment(marker) if marker.exists() else None
     if seen:  # the probe sends no taps onto a covered screen (tools/header-check.sh)
-        return [f"{seen}; no taps sent"]
+        return [f"{seen}; no taps sent"] + screen(folder, name)
     if not js.exists():
         return ["not measured"]
     after_xml = folder / f"{name}.double.xml"
@@ -243,6 +249,8 @@ def main(folder):
         problems, line = judge(name, m)
         if m.get("environment") and m["environment"] not in problems:  # a system dialog over the app fails it too
             problems.append(m["environment"])
+        if m.get("environment"):
+            problems += screen(folder, name)
         if m["platform"] == "android" and not m.get("environment") and name.startswith("chats-") and name.count("-") == 2:  # the chats page itself: the probe's edge taps
             taps_file = folder / f"{name}.taps.json"
             taps = json.loads(taps_file.read_text()) if taps_file.exists() else {}

@@ -87,6 +87,8 @@ for (const [name, copy] of [['legacy', 'unsupported'], ['unknown', 'unknown'], [
     await app.waitFor('id:continue-generation'); await app.host.send('fixture.scenario', { name })
     await app.waitFor(`text:${continuationStrings('en')[copy]}`)
     expect(app.count('id:continue-generation')).toBe(0)
+    expect(app.count('id:continuation-refresh')).toBe(copy === 'unknown' ? 1 : 0)
+    expect(app.count('id:resend')).toBe(copy === 'unsupported' || copy === 'unavailable' ? 1 : 0)
     expect(app.texts()).toContain(`${name} · writes: 0`)
   })
 }

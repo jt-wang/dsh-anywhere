@@ -32,7 +32,9 @@ is another author's DSH plugin (remote workspaces over SSH), not this one.
 2. DSH Desktop is installed and has been opened once: `profiles/desktop/package.json` exists in the DSH home.
 3. `dsh --version` prints `0.2.0-rc.2`, a 0.2.1 or 0.2.3 release or numbered pre-release (`-alpha.N`, `-beta.N`,
    `-rc.N`), a 0.2.2 release candidate or release (`0.2.2-rc.N`, `0.2.2`), or any later version below 1.0.0. If `dsh` is
-   not found, use the app's own launcher from the table in its place (on Windows, DSH Desktop's **Manage dsh
+   not found, or `dsh plugin --profile desktop …` fails with "managed exclusively by the Electron application" (that
+   `dsh` is the npm CLI `@deepseek-ai/dsh`, which refuses the `desktop` profile), use the app's own
+   launcher from the table in its place (on Windows, DSH Desktop's **Manage dsh
    Command…** also puts `dsh` on the user's PATH).
 4. Earlier install from source: if `profiles/desktop/cordis.patch.yml` in the DSH home contains
    `# DSH-MOBILE-COMPANION-BEGIN`, tell the person and, with their consent, delete the lines from `BEGIN` to `END`

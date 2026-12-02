@@ -43,6 +43,9 @@ export const ZH: Strings = {
   allow: '允许', reject: '拒绝', allowTool: (tool: string) => `允许 ${tool}？`, sendAnswer: '发送回答', otherAnswer: '其他回答', yourAnswer: '你的回答', waiting: '等你回复',
   answerReady: '回答已完成', turnFailed: '因错误而停止',
   turnError: '本轮运行失败', taskStopped: '任务已停止',
+  stopped: '已停止', resend: '重新发送', recovery: {
+    auth: '请在电脑端 DSH 的模型提供商设置中更新 API 密钥，然后重新发送。', quota: '请等待额度重置，或选择其他模型，然后重新发送。',
+    signedOut: '请在电脑端 DSH 中登录 DeepSeek，然后重新发送。', interrupted: '重新发送即可重新开始。', other: '请重新发送以重试。如果仍然失败，请切换模型。' },
   failure: { auth: 'API 密钥无效', quota: '当前请求的额度已用尽', accountSignedOut: '任务已因退出 DeepSeek 登录而停止。',
     interrupted: 'DSH 进程在本轮完成前退出（例如被强制结束、崩溃或关闭超时），重新启动后本轮已中止。未完成的工具调用结果未知。',
     accountSignInRequired: '请先登录 DeepSeek，并确认请求地址支持账号认证。' }, needsDecision: '智能体需要你做决定', watchingTitle: (n: number) => n === 1 ? '一个智能体正在工作' : `${n} 个智能体正在工作`,

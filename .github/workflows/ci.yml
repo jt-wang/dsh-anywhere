@@ -129,6 +129,15 @@ jobs:
           openssl version
           npm ci
           npm test
+      # Named files, each checked first: node --test treats its arguments as patterns and skips one that matches
+      # nothing. The installer needs the darwin helper built above. pack-bundle.test.mjs needs every platform's
+      # helper and runs in Computers and npm publish; the tools/dsh-canary tests run in dsh-canary.yml.
+      - name: Test the installer and loader tools
+        shell: bash
+        run: |
+          files=(tools/companion-loader.test.mjs tools/install-host.test.mjs)
+          for f in "${files[@]}"; do test -f "$f" || { echo "::error::$f is missing"; exit 1; }; done
+          node --test "${files[@]}"
       - name: Pair a reference phone over real Tailcat relays
         shell: bash
         run: tools/tailcat-e2e.sh
@@ -207,6 +216,45 @@ jobs:
           # Images in a scroll view must clip, or NSH counts their full pixel size in its content.
           node scripts/scroll-content.mjs "$RUNNER_TEMP/nsh-bin/nsh" 390 844 --image photo-3000x4000.png=120x120 src/sent.test.tsx
           "$RUNNER_TEMP/nsh-bin/nsh" check
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            host/package-lock.json
+      # npm test skips this file without nsh on the probe path; here it must run, so a skip fails the step.
+      - name: Build and sign a generated interface with the real nsh
+        working-directory: host
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.local/bin" && cp "$RUNNER_TEMP/nsh-bin/nsh" "$HOME/.local/bin/nsh"
+          npm ci
+          node --test --test-reporter=tap test/ui-modules.test.ts | tee "$RUNNER_TEMP/ui-modules.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/ui-modules.tap"
+
+  scripts:
+    name: Release scripts / Python
+    # macOS: testflight_ci.py unpacks the IPA with /usr/bin/ditto, and the signing tests run nsh-app/ios/build.sh.
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # Named files, so a missing one fails the step (python exits 2).
+      - name: Test the workflow, signing and App Store Connect scripts
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install -q pyyaml==6.0.2
+          for test in .github/tests/testflight_workflow_test.py nsh-app/ios/asc_status_test.py \
+              nsh-app/ios/asc_submit_beta_test.py nsh-app/ios/runtime_patch_test.py nsh-app/ios/testflight_ci_test.py; do
+            echo "::group::$test"
+            (cd "$(dirname "$test")" && "$RUNNER_TEMP/py/bin/python" "$(basename "$test")")
+            echo "::endgroup::"
+          done
 
   android:
     name: Android shell / Gradle unit tests

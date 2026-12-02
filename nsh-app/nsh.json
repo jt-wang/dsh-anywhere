@@ -1,8 +1,8 @@
 {
   "name": "DSH",
   "id": "io.jingtao.dshanywhere",
-  "version": "0.1.24",
-  "build": 25,
+  "version": "0.1.25",
+  "build": 26,
   "appearance": "system",
   "theme": {
     "cssVars": {

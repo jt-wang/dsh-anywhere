@@ -220,7 +220,8 @@ export async function apply(ctx: CompanionContext, input: Config | BundleConfig 
     // DSH's own protocol for the owner's phone: the relay signs in exactly as the Desktop host does.
     ctx.inject?.(['connection', 'webServer'], webCtx => {
       const connection = webCtx.connection, web = webCtx.webServer;
-      if (!connection || !web || (!connection.authenticatedUrl && (config.dshVersion !== '0.2.3-alpha.2' || !webCtx.emit))) return undefined;
+      // Without the legacy authenticatedUrl (0.2.3-alpha.2 on), DSH's token plugin answers webserver/entry-url.
+      if (!connection || !web || (!connection.authenticatedUrl && !webCtx.emit)) return undefined;
       const origin = () => `${web.protocol}//127.0.0.1:${String(web.port)}`;
       const relay = createDshRelay({ upstream: () => {
         const baseUrl = origin();

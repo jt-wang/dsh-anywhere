@@ -23,6 +23,7 @@ export interface TailcatPairingRequest { id: string; pairingHash: string; offerE
 export const TAILCAT_CLIENT = /^nodekey:[0-9a-f]{64}$/;
 /** An allowlisted key whose pairing was never consumed stays reachable this long past the offer. */
 const TAILCAT_UNCONSUMED_GRACE_MS = 60_000;
+const PAIRING_MAX_TTL_MS = 900_000;
 
 type Row = Record<string, unknown>;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
@@ -90,12 +91,17 @@ export class HostState {
     this.db.exec(`
     CREATE TABLE IF NOT EXISTS tailcat_state (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT, allowed TEXT NOT NULL DEFAULT '[]', address TEXT, running INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS tailcat_clients (public_key TEXT PRIMARY KEY, pairing_hash TEXT, device_id TEXT REFERENCES devices(id), expires_at INTEGER, created_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS tailcat_offer_devices (pairing_hash TEXT PRIMARY KEY, device_id TEXT NOT NULL, expires_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS tailcat_revoked (public_key TEXT NOT NULL, pairing_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (public_key, pairing_hash)) STRICT;
     CREATE TABLE IF NOT EXISTS tailcat_pairing_requests (
       id TEXT PRIMARY KEY, pairing_hash TEXT NOT NULL, offer_expires_at INTEGER NOT NULL,
       status TEXT NOT NULL CHECK(status IN ('requested','open','failed')),
       address TEXT, client_key TEXT, proof TEXT, expires_at INTEGER, template TEXT, created_at INTEGER NOT NULL
     ) STRICT;
     `);
+    // confirmed: the helper's paired event named this key's window (0 = a persist snapshot's guess). Rows from before
+    // the column existed count as confirmed, as the companion treated them then.
+    if (!this.db.prepare('PRAGMA table_info(tailcat_clients)').all().some(column => column.name === 'confirmed')) this.db.exec('ALTER TABLE tailcat_clients ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1');
     const statusColumns = this.db.prepare('PRAGMA table_info(tailcat_state)').all() as { name?: unknown }[];
     for (const [column, type] of [['phase', 'TEXT'], ['retry_at', 'INTEGER']] as const)
       if (!statusColumns.some(entry => entry.name === column)) this.db.exec(`ALTER TABLE tailcat_state ADD COLUMN ${column} ${type}`);
@@ -191,7 +197,7 @@ export class HostState {
 
   createPairing(grants: DeviceGrants, ttlMs = 300_000): PairingOffer {
     const safeGrants = validateGrants(grants);
-    if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || ttlMs > 900_000) throw new HostError('invalid_request');
+    if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || ttlMs > PAIRING_MAX_TTL_MS) throw new HostError('invalid_request');
     const pairingToken = randomBytes(32).toString('base64url');
     const expiresAt = this.now() + ttlMs;
     this.transaction(() => {
@@ -213,7 +219,10 @@ export class HostState {
       // Same bounded lifetime as relay device access; the phone treats the resulting 401 as re-pair.
       this.db.prepare('INSERT INTO devices (id, name, token_hash, grants, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)').run(deviceId, deviceName.trim(), hashSecret(deviceToken), String(row.grants), this.now(), this.now() + DEVICE_LIFETIME_MS);
       // Transport v3: the phone key allowlisted for this offer now lives exactly as long as the device.
-      this.db.prepare('UPDATE tailcat_clients SET device_id=?,expires_at=NULL WHERE pairing_hash=? AND device_id IS NULL').run(deviceId, hashSecret(pairingToken));
+      // Only keys the helper confirmed for this offer: a snapshot's guess may belong to another phone's window.
+      this.db.prepare('UPDATE tailcat_clients SET device_id=?,expires_at=NULL WHERE pairing_hash=? AND device_id IS NULL AND confirmed=1').run(deviceId, hashSecret(pairingToken));
+      // The helper's paired event for this offer may come after the phone consumed it: it then links to this device.
+      this.db.prepare('INSERT OR REPLACE INTO tailcat_offer_devices (pairing_hash,device_id,expires_at) VALUES (?,?,?)').run(hashSecret(pairingToken), deviceId, this.now() + PAIRING_MAX_TTL_MS + TAILCAT_UNCONSUMED_GRACE_MS);
       return { deviceId, deviceToken };
     });
   }
@@ -235,22 +244,70 @@ export class HostState {
     if ((state !== null && (typeof state !== 'string' || !state || state.length > 16384)) || !Array.isArray(allowedClients) || allowedClients.length > 64 || allowedClients.some(key => typeof key !== 'string' || !TAILCAT_CLIENT.test(key)) || new Set(allowedClients).size !== allowedClients.length) throw new HostError('invalid_request');
     this.transaction(() => {
       this.db.prepare("INSERT INTO tailcat_state (id,state,allowed,updated_at) VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,allowed=excluded.allowed,updated_at=excluded.updated_at").run(state, JSON.stringify([...allowedClients].sort()), this.now());
-      const insert = this.db.prepare('INSERT OR IGNORE INTO tailcat_clients (public_key,pairing_hash,device_id,expires_at,created_at) VALUES (?,?,NULL,?,?)');
-      for (const key of allowedClients) insert.run(key, pairing?.pairingHash ?? null, pairing ? pairing.offerExpiresAt + TAILCAT_UNCONSUMED_GRACE_MS : this.now(), this.now());
+      const insert = this.db.prepare('INSERT OR IGNORE INTO tailcat_clients (public_key,pairing_hash,device_id,expires_at,created_at,confirmed) VALUES (?,?,NULL,?,?,0)');
+      if (pairing && this.tailcatOfferRevoked(pairing.pairingHash)) pairing = undefined;  // its keys expire now
+      // A snapshot lists every key the helper allows, whichever offer each came through: it is no evidence that a
+      // revoked key paired again, so a revoked key comes back only through a paired event (recordTailcatPaired).
+      for (const key of allowedClients) if (!this.tailcatRevoked(key)) insert.run(key, pairing?.pairingHash ?? null, pairing ? pairing.offerExpiresAt + TAILCAT_UNCONSUMED_GRACE_MS : this.now(), this.now());
     });
   }
   updateTailcatStatus(address: string | null, running: boolean, phase: string | null = null, retryAt: number | null = null): void {
     this.db.prepare("INSERT INTO tailcat_state (id,address,running,phase,retry_at,updated_at) VALUES (1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET address=COALESCE(excluded.address,address),running=excluded.running,phase=excluded.phase,retry_at=excluded.retry_at,updated_at=excluded.updated_at").run(address, running ? 1 : 0, phase, retryAt, this.now());
   }
-  /** Helper paired event; idempotent with the provisional row persistTailcat created. */
-  recordTailcatPaired(client: string, pairing: { pairingHash: string; offerExpiresAt: number } | undefined): void {
+  /**
+   * Helper paired event, with the offer of the window the phone paired through. That offer replaces the one a
+   * persist snapshot guessed (the window open when the snapshot came) while the key is not linked yet.
+   */
+  /**
+   * A helper before window names (an upgrade can still run one) sends paired without its window: `named` false, and
+   * `pairing` is the open window's offer, as the companion took it then. Such a paired never brings back a revoked key.
+   */
+  recordTailcatPaired(client: string, pairing: { pairingHash: string; offerExpiresAt: number } | undefined, named = true): void {
     if (!TAILCAT_CLIENT.test(client)) throw new HostError('invalid_request');
-    this.db.prepare('INSERT INTO tailcat_clients (public_key,pairing_hash,device_id,expires_at,created_at) VALUES (?,?,NULL,?,?) ON CONFLICT(public_key) DO UPDATE SET pairing_hash=COALESCE(pairing_hash,excluded.pairing_hash) WHERE device_id IS NULL')
-      .run(client, pairing?.pairingHash ?? null, pairing ? pairing.offerExpiresAt + TAILCAT_UNCONSUMED_GRACE_MS : this.now(), this.now());
+    // One transaction with the check: a revocation from the CLI's own connection cannot commit in between.
+    this.transaction(() => {
+      // A revoked key pairs again only through another offer than the one it was revoked under, and only by name.
+      if (this.tailcatRevoked(client) && (!named || !pairing || this.tailcatRevoked(client, pairing.pairingHash))) return;
+      // An offer whose device was revoked admits no key, also one the helper reports only now.
+      if (pairing && this.tailcatOfferRevoked(pairing.pairingHash)) return;
+      if (!named && !pairing) {
+        // No window it can be told apart by: an unlinked key's guess goes and the key expires now (the phone pairs again).
+        this.db.prepare('UPDATE tailcat_clients SET pairing_hash=NULL, confirmed=0, expires_at=? WHERE public_key=? AND device_id IS NULL').run(this.now(), client);
+        return;
+      }
+      if (!named) {
+        // The key keeps the offer it has; the open window confirms it only when both are the same offer.
+        this.db.prepare('INSERT INTO tailcat_clients (public_key,pairing_hash,device_id,expires_at,created_at) VALUES (?,?,NULL,?,?) ON CONFLICT(public_key) DO UPDATE SET pairing_hash=COALESCE(pairing_hash,excluded.pairing_hash), confirmed=CASE WHEN COALESCE(pairing_hash,excluded.pairing_hash) IS excluded.pairing_hash THEN 1 ELSE confirmed END WHERE device_id IS NULL')
+          .run(client, pairing!.pairingHash, pairing!.offerExpiresAt + TAILCAT_UNCONSUMED_GRACE_MS, this.now());
+      } else this.db.prepare('INSERT INTO tailcat_clients (public_key,pairing_hash,device_id,expires_at,created_at) VALUES (?,?,NULL,?,?) ON CONFLICT(public_key) DO UPDATE SET pairing_hash=COALESCE(excluded.pairing_hash,pairing_hash), expires_at=CASE WHEN excluded.pairing_hash IS NULL THEN expires_at ELSE excluded.expires_at END, confirmed=1 WHERE device_id IS NULL')
+        .run(client, pairing?.pairingHash ?? null, pairing ? pairing.offerExpiresAt + TAILCAT_UNCONSUMED_GRACE_MS : this.now(), this.now());
+      // The phone already consumed this offer (consumePairing ran first): link the key to that live device now. Also for
+      // an old helper's paired, when the key's offer is the open window's: a different offer links nothing.
+      if (pairing) this.db.prepare(`UPDATE tailcat_clients SET device_id=o.device_id, expires_at=NULL FROM tailcat_offer_devices o JOIN devices d ON d.id=o.device_id
+        WHERE tailcat_clients.public_key=? AND tailcat_clients.device_id IS NULL AND tailcat_clients.pairing_hash=o.pairing_hash AND o.pairing_hash=? AND o.expires_at>?
+          AND d.revoked_at IS NULL AND (d.expires_at IS NULL OR d.expires_at>?)`).run(client, pairing.pairingHash, this.now(), this.now());
+    });
+  }
+  /**
+   * Whether a phone key was revoked recently (through `pairingHash`'s offer, or through any). The helper may still
+   * report it after the revocation (a persist or paired event already on its way); while the offer it was revoked
+   * under could still admit a key, nothing writes it back on that offer's word.
+   */
+  /** Whether a phone consumed this offer and its device has since been revoked or has expired. */
+  private tailcatOfferRevoked(pairingHash: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM tailcat_offer_devices o LEFT JOIN devices d ON d.id=o.device_id WHERE o.pairing_hash=? AND o.expires_at>?
+      AND (d.id IS NULL OR d.revoked_at IS NOT NULL OR (d.expires_at IS NOT NULL AND d.expires_at<=?))`).get(pairingHash, this.now(), this.now()) !== undefined;
+  }
+  private tailcatRevoked(key: string, pairingHash?: string): boolean {
+    return (pairingHash === undefined
+      ? this.db.prepare('SELECT 1 FROM tailcat_revoked WHERE public_key=? AND expires_at>?').get(key, this.now())
+      : this.db.prepare('SELECT 1 FROM tailcat_revoked WHERE public_key=? AND pairing_hash=? AND expires_at>?').get(key, pairingHash, this.now())) !== undefined;
   }
   /** Sweep, then the keys that may reach the companion: unexpired unconsumed offers and valid linked devices. */
   tailcatAllowedClients(): string[] {
     return this.transaction(() => {
+      this.db.prepare('DELETE FROM tailcat_revoked WHERE expires_at<=?').run(this.now());
+      this.db.prepare('DELETE FROM tailcat_offer_devices WHERE expires_at<=?').run(this.now());
       this.db.prepare('DELETE FROM tailcat_clients WHERE device_id IS NULL AND expires_at<=?').run(this.now());
       this.db.prepare('DELETE FROM tailcat_clients WHERE device_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM devices WHERE devices.id=tailcat_clients.device_id AND devices.revoked_at IS NULL AND (devices.expires_at IS NULL OR devices.expires_at>?))').run(this.now());
       return this.db.prepare('SELECT public_key FROM tailcat_clients ORDER BY public_key LIMIT 64').all().map(row => String(row.public_key));
@@ -363,7 +420,16 @@ export class HostState {
   revokeDevice(deviceId: string): boolean {
     const changed = this.transaction(() => {
       const result = this.db.prepare('UPDATE devices SET revoked_at=?,publication_pending=0 WHERE id=? AND revoked_at IS NULL').run(this.now(), deviceId);
-      return result.changes !== 0;
+      if (result.changes === 0) return false;
+      // Its phone key stays revoked for that offer as long as the offer could still let it in (an offer lives at most
+      // 15 minutes, its key the grace after that), then the row goes.
+      // Unlinked keys under an offer this device consumed (a snapshot's guess the helper has not named yet) go too.
+      const mine = `device_id=? OR (device_id IS NULL AND pairing_hash IN (SELECT pairing_hash FROM tailcat_offer_devices WHERE device_id=?))`;
+      this.db.prepare(`INSERT OR REPLACE INTO tailcat_revoked (public_key,pairing_hash,expires_at)
+        SELECT public_key, pairing_hash, ? FROM tailcat_clients WHERE (${mine}) AND pairing_hash IS NOT NULL`).run(this.now() + PAIRING_MAX_TTL_MS + TAILCAT_UNCONSUMED_GRACE_MS, deviceId, deviceId);
+      this.db.prepare(`DELETE FROM tailcat_clients WHERE ${mine}`).run(deviceId, deviceId);
+      // tailcat_offer_devices keeps the revoked device's offer until it expires: a paired for it that comes late admits nothing.
+      return true;
     });
     if (changed) for (const listener of this.revokeListeners) listener(deviceId);
     return changed;

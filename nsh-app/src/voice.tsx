@@ -4,7 +4,7 @@ import { dsh } from './state.ts'
 import { BottomSheet, Grabber, haptic, Icon, LiveDot } from './ui.tsx'
 import { enableVoice } from './plugins.ts'
 import { diagnostics } from './diagnostics.ts'
-import { createVoice, voiceReadiness, type VoiceCatalog, type VoiceIo, type VoicePhase, type VoiceProvider, type VoiceSheet } from './voice.ts'
+import { createVoice, unavailableCode, unreachable, voiceReadiness, type VoiceCatalog, type VoiceIo, type VoicePhase, type VoiceProvider, type VoiceSheet } from './voice.ts'
 import { voiceStrings } from './voice-strings.ts'
 import { pluginStrings, reasonOf } from './plugins-strings.ts'
 
@@ -27,11 +27,17 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
   // voice.record answers when the take ends, so it must not get host.call's 30-second budget (nsh/host).
   const call = props.io?.call ?? (<T,>(name: string, args: Record<string, unknown>) => host.call<T>(name, args, name === 'voice.record' ? { timeout: 0 } : undefined))
   const open = (s: VoiceSheet | undefined) => { if (s) { sheet.set(s); shown.set(true) } else shown.set(false) }
+  // What the computer said last about speech, from every catalog read and speech/follow item. When it cannot transcribe
+  // until someone acts there (sign-in) or for a reason it named, the microphone dims and a tap still explains why.
+  const computer = signal<ReturnType<typeof voiceReadiness>['state'] | undefined>(undefined)
+  const seen = (c: VoiceCatalog) => { computer.set(voiceReadiness(c).state) }
+  const offOnComputer = computed(() => { const s = computer(); return s === 'signin' || s === 'unavailable' ? s : undefined })
   const voice = createVoice({ client, call,
     phase: p => { phase.set(p); if (p === 'idle') levels.set(Array(BARS).fill(0)) },
     live: (at, seconds) => { started.set(at); now.set(at); limit.set(seconds); haptic('press') },
     level: l => levels.set([...levels().slice(1), l]),
     sheet: open,
+    catalog: seen,
     onText: text => { if (!props.disabled()) props.onText(text) },
     onError: code => { const w = words() as Record<string, string>; error.set(w[code.replace('voice/', '')] ?? w.failed) },
   })
@@ -47,17 +53,20 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
     void voice.start({ primed })
   }
 
-  // While the computer prepares the model, the sheet follows it (speech/follow) and turns into Record once it is ready.
-  const preparing = computed(() => { const k = sheet()?.kind; return shown() && (k === 'download' || k === 'preparing') })
+  // While the computer prepares the model or waits for a sign-in, the sheet follows it (speech/follow) and turns into
+  // Record once it is ready.
+  const preparing = computed(() => { const k = sheet()?.kind; return shown() && (k === 'download' || k === 'preparing' || k === 'signin' || k === 'unavailable') })
   effect(() => {
     if (!preparing()) return
     const c = untracked(client)
     if (!c.stream) return
     const stop = c.stream('speech/follow', {}, (value) => {
+      seen(value as VoiceCatalog)
       const r = voiceReadiness(value as VoiceCatalog)
       if (!shown() || !('provider' in r)) return
       const kind = sheet()?.kind
       if (r.state === 'ready') sheet.set({ kind: 'ready', provider: r.provider })
+      else if (r.state === 'signin' || r.state === 'unavailable') sheet.set({ kind: r.state, provider: r.provider })
       else if (kind === 'preparing' || r.state === 'preparing') sheet.set({ kind: r.state, provider: r.provider })
       else sheet.set({ kind: 'download', provider: r.provider })
     }, () => {})
@@ -77,6 +86,19 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
     // DSH's reason code goes to diagnostics; the sheet says what to do next.
     const e = enabling()
     if (e.startsWith('failed:')) diagnostics.record('interaction', 'computer.change_failed', { target: 'voice', code: e.slice(7) })
+  }
+  // Check again after a sign-in or an unavailable state reads the catalog only: Record once the computer is ready, never
+  // the microphone without that tap.
+  const recheck = async () => {
+    const was = sheet()
+    let catalog: VoiceCatalog
+    try { catalog = await client().rpc<VoiceCatalog>('speech/catalog', {}) }
+    catch (e) { if (shown() && sheet() === was) open({ kind: unreachable(e) }); return }
+    // A reply the sheet has moved on from (closed, or a newer speech/follow item) is older than what it shows.
+    if (!shown() || sheet() !== was) return
+    seen(catalog)
+    const r = voiceReadiness(catalog)
+    open('provider' in r ? { kind: r.state, provider: r.provider } : { kind: r.state })
   }
   const prepareError = signal('')
   const prepare = async (provider: VoiceProvider) => {
@@ -124,6 +146,8 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
       case 'download': return { icon: 'mic' as const, title: w.downloadTitle, body: w.downloadBody }
       case 'preparing': return { icon: 'clock' as const, title: w.preparingTitle, body: w.preparingBody }
       case 'ready': return { icon: 'check' as const, title: w.readyTitle, body: w.readyBody }
+      case 'signin': return { icon: 'info' as const, title: w.signInTitle, body: w.signInBody }
+      case 'unavailable': return { icon: 'info' as const, title: w.unavailableTitle, body: w.unavailableBody.replace('{code}', unavailableCode(s.provider.preparation)) }
     }
   }
   const estimate = () => {
@@ -147,6 +171,7 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
       case 'denied': return [primary('voice-sheet-settings', w.openSettings, () => { close(); void call('voice.settings', {}).catch(() => {}) }), secondary('voice-sheet-later', w.notNow, close)]
       case 'download': return [primary('voice-sheet-download', w.download, () => void prepare(s.provider)), secondary('voice-sheet-later', w.notNow, close)]
       case 'preparing': return secondary('voice-sheet-close', w.close, close)
+      case 'signin': case 'unavailable': return [primary('voice-sheet-check', w.checkAgain, () => void recheck()), secondary('voice-sheet-later', w.notNow, close)]
       case 'ready': return [primary('voice-sheet-record', w.record, () => { close(); begin() }), secondary('voice-sheet-later', w.notNow, close)]
     }
   }
@@ -155,9 +180,9 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
     active: () => phase() !== 'idle',
     level: voice.level,
     Button: () => (
-      <View role="button" testID="voice-start" accessibilityLabel={words().start} accessibilityState={{ disabled: props.disabled() }} hitSlop={6}
+      <View role="button" testID="voice-start" accessibilityLabel={offOnComputer() ? `${words().start}, ${offOnComputer() === 'signin' ? words().signInTitle : words().unavailableTitle}` : words().start} accessibilityState={{ disabled: props.disabled() }} hitSlop={6}
         onPress={() => { if (!props.disabled()) begin() }}
-        class={`w-[36px] h-[36px] rounded-full items-center justify-center active:bg-secondary ${props.disabled() ? 'opacity-40' : ''}`}>
+        class={`w-[36px] h-[36px] rounded-full items-center justify-center active:bg-secondary ${props.disabled() || offOnComputer() ? 'opacity-40' : ''}`}>
         <Icon name="mic" size={20} class="tint-muted-foreground" />
       </View>
     ),

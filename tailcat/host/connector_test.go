@@ -321,7 +321,7 @@ func TestPairingCarriesTheInvitationInThePayload(t *testing.T) {
 		t.Fatal("a computer without phones advertised an address")
 	}
 	template := `{"version":4,"tailcat":{"address":"$TAILCAT_ADDRESS","port":48931},"client":"$PHONE_KEY"}`
-	h.send(map[string]any{"command": "pair", "invitation": template})
+	h.send(map[string]any{"command": "pair", "invitation": template, "window": "w-1"})
 	e := h.event("pairing")
 	if e["port"] != float64(pairingPort) || len(e["proof"].(string)) != 43 || !strings.HasPrefix(e["key"].(string), "privkey:") || len(e) != 6 {
 		t.Fatalf("pairing event %v", e)
@@ -340,7 +340,7 @@ func TestPairingCarriesTheInvitationInThePayload(t *testing.T) {
 	if json.Unmarshal([]byte(<-replies), &link) != nil || link.Error != "" {
 		t.Fatalf("pair: %s", link.Error)
 	}
-	if paired["client"] != phone || paired["address"] != link.Address || link.Port != virtualPort || link.Name != "Owner's Mac" {
+	if paired["client"] != phone || paired["window"] != "w-1" || paired["address"] != link.Address || link.Port != virtualPort || link.Name != "Owner's Mac" {
 		t.Fatalf("paired %v, link %+v", paired, link)
 	}
 	// No main node ran before this phone, and still the payload names its address.

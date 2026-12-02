@@ -78,7 +78,7 @@ jobs:
     env:
       # Evidence baseline, not an application dependency/version change. Advance only after inspection + semantic runs.
       DSH_BASELINE: 0.2.2-rc.1
-      DSH_ALPHA_REVIEW: tools/dsh-canary/reviewed-0.2.3-alpha.2.json
+      DSH_ALPHA_REVIEW: tools/dsh-canary/reviewed-0.2.3-alpha.3.json
       DSH_TARGET: ${{ matrix.tag }}
     steps:
       - name: Check out source

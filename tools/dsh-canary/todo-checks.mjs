@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { usesGatewayComposition } from './composition.mjs';
+import { usesGatewayComposition, visibleTools } from './composition.mjs';
 import { opening } from './checks.mjs';
 
 const TODOS = [{ content: 'Synthetic canary to-do', status: 'in_progress' }, { content: 'Second synthetic to-do', status: 'pending' }];
@@ -45,6 +45,6 @@ export async function todoChecks(runtime, loader, sessionId, phase) {
     return { checks: [`todos-${phase}-list-row-${rowHasTodos ? 'carries' : 'omits'}`, `todos-${phase}-projections-by-key`, `todos-${phase}-follow-opening`], result: { version, rowHasTodos, rowKeys: Object.keys(row.projections?.values ?? {}).sort() } };
   } finally {
     await fiber.dispose();
-    assert.deepEqual(ctx.tools.schemas(), [], 'todo_write removed with its plugin');
+    assert.deepEqual(visibleTools(ctx), [], 'todo_write removed with its plugin');
   }
 }

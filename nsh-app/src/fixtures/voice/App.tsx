@@ -1,6 +1,6 @@
 // Synthetic audio/recognizer only. Exercises draft insertion, never microphone or a real ASR model.
 // host.params.native: voice.record/stop/cancel go through host.call to the test's host handlers, as in the app.
-// `fixture.set` events change the computer and the phone: { phase, catalog: 'missing' | 'offline', permission, record,
+// `fixture.set` events change the computer and the phone: { phase, reason, catalog: 'missing' | 'offline' | 'hold', permission, record,
 // transcribe, blocked }.
 import { host, mount, signal, Text, View } from 'nsh'
 import { createVoiceInput } from '../../voice.tsx'
@@ -9,6 +9,9 @@ import type { VoiceIo } from '../../voice.ts'
 const params = (host.params ?? {}) as Record<string, any>
 const world = signal<Record<string, any>>({ phase: 'ready', permission: 'granted', ...params })
 host.on('fixture.set', (v) => world.set({ ...world(), ...(v as object) }))
+// catalog 'hold': a catalog read answers with the computer as it was when asked, once `fixture.release` arrives.
+const held: (() => void)[] = []
+host.on('fixture.release', () => { for (const answer of held.splice(0)) answer() })
 
 function App() {
   const draft = signal('Existing draft'), disabled = signal(false)
@@ -16,7 +19,7 @@ function App() {
   const catalog = () => ({ maxAudioBytes: 4194304, maxDurationSeconds: 120, selection: { providerId: 'local', language: 'auto' },
     providers: [{ id: 'local', name: 'SenseVoiceSmall (INT8)', location: 'host-local', languages: ['auto'],
       setupEstimate: { recommendedDiskBytes: 1e9, expectedMemoryBytes: 1e9, minimumMinutes: 1, maximumMinutes: 10 },
-      preparation: world().phase === 'downloading' ? { phase: 'downloading', completedBytes: 96e6, totalBytes: 240e6, steps: [{ kind: 'check', status: 'complete' }, { kind: 'model', status: 'running' }] } : { phase: world().phase } }] })
+      preparation: world().phase === 'downloading' ? { phase: 'downloading', completedBytes: 96e6, totalBytes: 240e6, steps: [{ kind: 'check', status: 'complete' }, { kind: 'model', status: 'running' }] } : { phase: world().phase, ...(world().reason ? { reason: world().reason } : {}) } }] })
   host.on('fixture.follow', () => follow?.(catalog()))
   const error = (code: string) => Object.assign(new Error(code), { code })
   const io: Pick<VoiceIo, 'client' | 'call'> = {
@@ -26,6 +29,7 @@ function App() {
         if (name === 'speech/catalog') {
           if (world().catalog === 'missing') throw error('http/404')
           if (world().catalog === 'offline') throw error('network')
+          if (world().catalog === 'hold') { const then = catalog(); return new Promise<any>(resolve => held.push(() => resolve(then))) }
           return catalog() as any
         }
         // DSH's plugin manager (plugins.ts): `bundle` 'none' has no voice bundle; `enable` 'restart' | 'fail' says how

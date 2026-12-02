@@ -90,10 +90,11 @@ export function searchChats(chats: ChatSummary[], query: string, hits: { session
   ]
 }
 
-/** The chats session/list returns, newest first, as Desktop's sidebar lists them: forks yes; subagents and blank chats no. */
+/** The chats session/list returns, newest first, as Desktop's sidebar lists them: forks yes; subagents, side conversations
+ * (origin `side`, DSH 0.2.3-alpha.3 dsh-client-ui-workspace sessionVisible) and blank chats no. */
 export function summaries(value: unknown): ChatSummary[] {
   const items = Array.isArray((value as { items?: unknown })?.items) ? (value as { items: any[] }).items : []
-  return items.filter((s) => typeof s?.sessionId === 'string' && s.origin !== 'subagent' && !s.blank)
+  return items.filter((s) => typeof s?.sessionId === 'string' && s.origin !== 'subagent' && s.origin !== 'side' && !s.blank)
     .map((s) => ({ sessionId: s.sessionId, title: typeof s.projections?.values?.title === 'string' && s.projections.values.title ? s.projections.values.title : S.untitled, updatedAt: Number(s.updatedAt) || 0, running: s.running === true, cwd: typeof s.cwd === 'string' ? s.cwd : undefined, preview: lastResponse(s.projections?.values?.turnOutline) }))
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }

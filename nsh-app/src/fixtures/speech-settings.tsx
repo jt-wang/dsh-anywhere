@@ -25,6 +25,9 @@ function App() {
   }
   return <View class="flex-1 bg-background p-4 pt-[env(safe-area-inset-top)] gap-2">
     <View role="button" testID="speech-lost" onPress={() => lost.set(!lost())}><Text>Toggle lost acknowledgement</Text></View>
+    {/* DSH 0.2.3-alpha.3's sign-in state and a phase this app does not know, as the computer would report them. */}
+    <View role="button" testID="speech-signed-out" onPress={() => { catalog.providers[0].preparation = { phase: 'unavailable', reason: 'sign-in-required' }; listener?.(JSON.parse(JSON.stringify(catalog))) }}><Text>Computer signed out</Text></View>
+    <View role="button" testID="speech-unknown" onPress={() => { catalog.providers[0].preparation = { phase: 'paused-by-host' }; listener?.(JSON.parse(JSON.stringify(catalog))) }}><Text>Unknown phase</Text></View>
     <SpeechSettings client={() => client} />
     <Text testID="speech-trace" class="text-muted-foreground text-[11px]">{trace()}</Text>
   </View>

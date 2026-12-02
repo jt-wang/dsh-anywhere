@@ -7,6 +7,7 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 const NORMAL = 'tcfake-normal-address', PAIRING = 'tcfake-pairing-address';
 let state = null, allowed = [], serial = 0, buffer = '';
 const pendingAcks = new Map();
+let windowsOpened = 0;
 let asking = null; // an emoji window's open question: resolves with the computer's answer
 
 function persist() {
@@ -50,17 +51,26 @@ async function command(message) {
       asking = null;
       if (!approve) { emit({ event: 'pairingClosed' }); return; }
       if (!allowed.includes(phone)) { allowed = [...allowed, phone]; if (!(await persist())) return; }
-      emit({ event: 'paired', address: NORMAL, client: phone });
+      emit({ event: 'paired', address: NORMAL, client: phone, window: message.window ?? '' });
     }, 50);
   } else if (message.command === 'confirm') {
     if (asking) asking(message.approve === true); else emit({ event: 'error', code: 'nothing-to-confirm' });
   } else if (message.command === 'pair') {
-    emit({ event: 'pairing', address: PAIRING, port: 48932, key: 'privkey:' + '1'.repeat(64), proof: 'P'.repeat(43), expiresAt: Math.floor(Date.now() / 1000) + 120 });
-    const phone = process.env.FAKE_TAILCAT_AUTOPAIR;
-    if (phone) setTimeout(async () => {
+    // FAKE_TAILCAT_PAIRING_DELAYS: ms before the pairing event, per window in order (the helper still busy); default 0.
+    const window = windowsOpened, opening = Number((process.env.FAKE_TAILCAT_PAIRING_DELAYS ?? '').split(',')[window] || 0);
+    // FAKE_TAILCAT_WINDOW_SECONDS: each window's lifetime in order; default 120.
+    const seconds = Number((process.env.FAKE_TAILCAT_WINDOW_SECONDS ?? '').split(',')[window] || 120);
+    setTimeout(() => emit({ event: 'pairing', address: PAIRING, port: 48932, key: 'privkey:' + '1'.repeat(64), proof: 'P'.repeat(43), expiresAt: Math.floor(Date.now() / 1000) + seconds }), opening);
+    // FAKE_TAILCAT_AUTOPAIR: the phone key, or one per window in order (the last for any after).
+    const phones = (process.env.FAKE_TAILCAT_AUTOPAIR ?? '').split(','), phone = phones[Math.min(window, phones.length - 1)];
+    // FAKE_TAILCAT_PAIR_DELAYS: ms before the phone pairs, per window in order ("-" = no phone); default 50 each.
+    const delay = (process.env.FAKE_TAILCAT_PAIR_DELAYS ?? '').split(',')[windowsOpened++] || '50';
+    if (phone && delay !== '-') setTimeout(async () => {
       if (!allowed.includes(phone)) { allowed = [...allowed, phone]; if (!(await persist())) return; }
-      emit({ event: 'paired', address: NORMAL, client: phone });
-    }, 50);
+      // FAKE_TAILCAT_PAIRED_AFTER: ms between the persist and paired. FAKE_TAILCAT_OLD_HELPER: paired without its window.
+      await new Promise(resolve => setTimeout(resolve, Number(process.env.FAKE_TAILCAT_PAIRED_AFTER ?? 0)));
+      emit(process.env.FAKE_TAILCAT_OLD_HELPER ? { event: 'paired', address: NORMAL, client: phone } : { event: 'paired', address: NORMAL, client: phone, window: message.window ?? '' });
+    }, Number(delay));
   } else if (message.command === 'cancelPairing') emit({ event: 'pairingClosed' });
   else if (message.command === 'setAllowed') await setAllowed(message.allowedClients);
   else emit({ event: 'error', code: 'invalid-command' });

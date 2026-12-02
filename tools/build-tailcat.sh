@@ -14,7 +14,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 module="$root/tailcat"
 go_version="1.27.4"
 tailcat_pin="github.com/tailscale/tailcat v0.6.0"
-tailpocket_pin="github.com/jt-wang/tailpocket v0.3.6" # public tag commit e197f3edca01ba4d1c70a6a752a5cad9a383cb0c
+tailpocket_pin="github.com/jt-wang/tailpocket v0.4.0" # public tag commit 4e131de189807e03f2d157756113816d6fb5211b
 
 fail() { echo "build-tailcat: $*" >&2; exit 1; }
 

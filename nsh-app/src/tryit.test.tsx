@@ -143,7 +143,7 @@ test('Stop ends a running sample turn as stopped, not crashed or failed', async 
   await app.press('text:Delete the old build folder')
   await app.waitFor('id:stop')
   await app.press('id:stop')
-  await app.waitFor('text:Task stopped')
+  await app.waitFor('text:Stopped'); expect(app.shows('id:resend')).toBe(true)
   expect(app.shows('id:stop')).toBe(false)
   // A sample has no computer to continue on: no continuation check and no Check again under the stopped turn.
   await new Promise((done) => setTimeout(done, 500))

@@ -24,8 +24,8 @@ import { SelectTextHost } from './src/copy.tsx'
 import { TrajectoryPage } from './src/trajectory.tsx'
 import { DetailsPage } from './src/details.tsx'
 import { sidebarWidth, wideLayout } from './src/layout.ts'
-import { ActivityButton, createActivity } from './src/activity.tsx'
-import { ConnectionDot, ReachSheet } from './src/status.tsx'
+import { ActivityButton, activityButtonShown, createActivity } from './src/activity.tsx'
+import { ConnectionDot, connectionDotShown, ReachSheet } from './src/status.tsx'
 import { FilesPage } from './src/files.tsx'
 import { TerminalPage, TerminalsPage, type TerminalTarget } from './src/shell.tsx'
 import { diagnostics, loadDiagnostics } from './src/diagnostics.ts'
@@ -190,9 +190,8 @@ function App() {
     : route.name === 'sessions'
     ? <NavPage title={!wideLayout() || inSidebar ? S.chats : ''} headerClass={HEADER} class="bg-background"
         headerTitle={inSidebar ? (progressAvailable() ? <HomeTabs tab={tab} onTab={(t) => tab.set(t)} /> : <Text class="text-foreground text-[19px] font-medium">{S.chats}</Text>) : undefined}
-        headerRight={<If when={inSidebar}><View class="flex-row items-center android:p-[6px]">
-          {/* 36 pt tall on iOS, whose bar top-aligns a taller item and takes taps only in its 36 pt band; on Android
-              the buttons' hit slop reaches only as far as this row, so it pads itself by the slop. */}
+        headerRight={<If when={inSidebar}><View class="flex-row items-center android:p-[6px] ios:gap-[12px]">
+          {/* Leave room between the two 6 pt hit slops without making UIKit's 36 pt item taller. */}
           <IconButton name="compose" label={S.newChat} testID="new-chat" onPress={() => { diagnostics.record('interaction', 'ui.action', { action: 'new_chat' }); tab.set('chats'); newChat.set(true) }} />
           <IconButton name="more" label={S.more} testID="more" {...more.props} onPress={(e) => { if (tracing) note('press'); diagnostics.record('interaction', 'ui.action', { action: 'menu' }); more.props.onPress(e) }} />
         </View></If>}>
@@ -224,7 +223,7 @@ function App() {
         headerRight={route.child ? <ConnectionDot /> : <View class="flex-row items-center">
           <ConnectionDot />
           <ActivityButton activity={activity!} />
-          <IconButton name="more" label={S.more} testID="chat-more" {...chatMore.props} />
+          <IconButton name="more" label={S.more} testID="chat-more" class={connectionDotShown() || activityButtonShown(activity!) ? 'ios:ml-[12px]' : undefined} {...chatMore.props} />
         </View>}>
         <View class="flex-1">
           <ChatScreen sessionId={route.session.sessionId} isCurrent={() => nav.routes().at(-1) === route} child={route.child} {...(route.at ? { at: route.at } : {})} activity={activity} where={route.session.project && route.session.cwd ? { title: route.session.project, path: route.session.cwd } : undefined} onTitle={(t) => { if (!route.child) setTitles({ [route.session.sessionId]: t }) }}

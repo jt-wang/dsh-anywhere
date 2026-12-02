@@ -45,6 +45,9 @@ export const FR: Strings = {
   allow: 'Autoriser', reject: 'Refuser', allowTool: (tool: string) => `Autoriser ${tool} ?`, sendAnswer: 'Envoyer la réponse', otherAnswer: 'Autre réponse', yourAnswer: 'Votre réponse', waiting: 'En attente de vous',
   answerReady: 'Réponse prête', turnFailed: 'Arrêté à cause d’une erreur',
   turnError: 'Ce tour a échoué', taskStopped: 'Tâche arrêtée',
+  stopped: 'Arrêté', resend: 'Renvoyer', recovery: {
+    auth: 'Mettez à jour la clé d’API dans les paramètres du fournisseur de modèles de DSH sur l’ordinateur, puis renvoyez le message.', quota: 'Attendez le renouvellement du quota ou choisissez un autre modèle, puis renvoyez le message.',
+    signedOut: 'Connectez-vous à DeepSeek dans DSH sur l’ordinateur, puis renvoyez le message.', interrupted: 'Renvoyez le message pour recommencer.', other: 'Renvoyez le message pour réessayer. Si l’échec persiste, changez de modèle.' },
   failure: { auth: 'La clé d’API n’est pas valide', quota: 'Le quota de requêtes est épuisé.', accountSignedOut: 'Arrêté, car vous vous êtes déconnecté de DeepSeek.',
     interrupted: 'Le processus DSH s’est terminé avant la fin de ce tour (par exemple, arrêt forcé, plantage ou délai d’arrêt dépassé) : le tour a donc été clos au redémarrage de DSH. Le résultat des appels d’outils inachevés est inconnu.',
     accountSignInRequired: 'Connectez-vous à DeepSeek et vérifiez que la destination de la requête accepte l’authentification par compte.' }, needsDecision: 'L’agent attend votre décision', watchingTitle: (n: number) => n === 1 ? 'Un agent travaille' : `${n} agents travaillent`,

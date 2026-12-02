@@ -4,7 +4,7 @@
 import { BlankChat } from './blankchat.tsx'
 import { cleanup, computed, createMotion, effect, Image, untracked, keyboardFrame, LayoutAnimation, List, safeAreaInsets, signal, Text, View, type InputRef, type ListRef } from 'nsh'
 import { Input, TextView } from 'nsh/base'
-import { doneTitle, Fold, headline, keepUnchanged, liveText, toolLabel, turnEnds, type Attached, type Entry, type LiveLine, type Row, type Step, type Todo } from './fold.ts'
+import { continuableCode, doneTitle, Fold, headline, keepUnchanged, liveText, toolLabel, turnEnds, type Attached, type Entry, type LiveLine, type Row, type Step, type Todo } from './fold.ts'
 import { appActive, asks, connection, dsh, interfaceError, offlineCache, openInterface, pending, trying } from './state.ts'
 import { readable, S } from './strings.ts'
 import { ModelPicker } from './picker.tsx'
@@ -32,7 +32,7 @@ import { addressOf, composerOf, followUp, interruptChild, type Child, type Subag
 import { followChildren, SubagentsDock, SubagentsSheet } from './subagents.tsx'
 import { ActivityDock, ActivityPanel, followDetails, type ChatActivity } from './activity.tsx'
 import { mentionsInto } from './files.ts'
-import { followsEnd, PADDING } from './scroll.ts'
+import { followsEnd } from './scroll.ts'
 import { Continuation, type ContinuationView as ContinuationState } from './continuation.ts'
 import { ContinuationView } from './continuation-view.tsx'
 import { C } from './continuation-strings.ts'
@@ -43,7 +43,8 @@ import { composerState } from './chat-state.ts'
 type Process = Extract<Row, { kind: 'process' }>
 type CommandRow = Extract<Row, { kind: 'command' }>
 /** A cell: a row, or, while its turn is open, one entry of that turn. Small cells keep the list's measuring cheap and its scroll position steady. */
-type Item = Row | { kind: 'entry'; id: string; entry: Entry } | { kind: 'outgoing'; id: string; message: Outgoing } | { kind: 'working'; id: string }
+type Item = Row | { kind: 'entry'; id: string; processId: string; entry: Entry } | { kind: 'thinkSummary'; id: string; processId: string; count: number } | { kind: 'outgoing'; id: string; message: Outgoing } | { kind: 'working'; id: string }
+const foldedBySession = new Map<string, Set<string>>()
 const LINE = 22
 let requestCounter = 0
 
@@ -99,10 +100,10 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
   const paneWidth = signal(0)
   const contentInset = () => conversationInset(paneWidth())
   const open = signal<Set<string>>(new Set())
-  const foldedThinking = signal<Set<string>>(new Set())
+  const foldedThinking = signal(foldedBySession.get(props.sessionId) ?? new Set<string>())
   const scrollY = signal(0)
-  let readingAnchor: { id: string; offset: number } | undefined
-  const atBottom = signal(true)
+  const following = signal(!props.at)
+  let userMoved = false, touching = false
   const insets = safeAreaInsets()
   let list: ListRef | undefined
   let input: InputRef | undefined
@@ -118,7 +119,8 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
   const continuation = new Continuation(dsh(), props.sessionId, (v) => continuationState.set(v))
   cleanup(() => continuation.dispose())
   // Like Desktop, ordinary sessions only; never send a child an empty follow-up.
-  const failedEnding = computed(() => { const last = rows().at(-1); return !child && !running() && last?.kind === 'failure' ? Number(last.id.slice('failure:'.length)) : undefined })
+  const lastFailure = computed(() => { const last = rows().at(-1); return !child && !running() && last?.kind === 'failure' ? last : undefined })
+  const failedEnding = computed(() => { const last = lastFailure(); return last && !trying() && continuableCode(last.code) ? Number(last.id.slice('failure:'.length)) : undefined })
   const continuationBlocked = (): 'offline' | 'draft' | undefined => !appActive() || connection() !== 'online' || !live() ? 'offline' : draft().trim() || attached().length || uploading() || outbox().length ? 'draft' : undefined
   const refreshContinuation = () => { const ending = failedEnding(); if (ending !== undefined && !continuationBlocked()) void continuation.refresh(ending) }
   const continueGeneration = () => { const ending = failedEnding(); if (ending !== undefined) void continuation.send(ending, () => failedEnding() === ending && !continuationBlocked() && !fold.running) }
@@ -130,8 +132,6 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
   // Frames arrive token by token; the screen redraws at most every 60 ms.
   const flush = () => {
     scheduled = false
-    const reading = readingThink()
-    if (reading && !readingAnchor) readingAnchor = { id: reading, offset: scrollY() }
     const now = loaded() ? Date.now() : 0
     for (const r of fold.rows()) if (!bornAt.has(r.id)) bornAt.set(r.id, now)
     showLine(fold.live())
@@ -165,68 +165,98 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
   // It shows once it is there, as v0's app does, instead of flashing the top of the chat first.
   const placed = signal(false)
   // Opened from Progress at a job: its first message at the top; a job older than the loaded messages, at the oldest loaded.
-  effect(() => { if (first && rows().length) { first = false; setTimeout(() => { const i = props.at ? items().findIndex((x) => x.kind === 'user' && x.id === props.at) : -1; if (props.at) list?.scrollToIndex({ index: Math.max(i, 0), animated: false, viewPosition: 0 }); else list?.scrollToEnd({ animated: false }); setTimeout(() => placed.set(true), 32) }, 30) } })
+  const scrollEnd = (animated: boolean) => { userMoved = false; list?.scrollToEnd({ animated }) }
+  const scrollTop = (index: number) => { userMoved = false; list?.scrollToIndex({ index, animated: false, viewPosition: 0 }) }
+  effect(() => {
+    if (!first || !rows().length) return
+    first = false
+    setTimeout(() => {
+      if (props.at) { following.set(false); scrollTop(Math.max(0, items().findIndex((x) => x.kind === 'user' && x.id === props.at))) }
+      else scrollEnd(false)
+      setTimeout(() => placed.set(true), 32)
+    }, 30)
+  })
   effect(() => { if (loaded() && !rows().length) placed.set(true) })
-  effect(() => { if (keyboardFrame().height > 0 && atBottom()) setTimeout(() => list?.scrollToEnd({ animated: true }), 80) })
-  const toEnd = () => { list?.scrollToEnd({ animated: true }); atBottom.set(true) }
+  effect(() => { if (keyboardFrame().height > 0 && untracked(following)) setTimeout(() => { if (following() && !touching) scrollEnd(true) }, 80) })
+  const toEnd = () => { following.set(true); scrollEnd(true) }
   let previous: Item[] = []
   const items = computed<Item[]>(() => {
     const next = rows().flatMap((r): Item[] => {
       if (r.kind === 'user' && arrivedAs.has(r.id)) return [{ ...r, id: arrivedAs.get(r.id)! }]
-      return r.kind === 'process' && open().has(r.id) ? [r, ...r.entries.map((entry) => ({ kind: 'entry' as const, id: `${r.id}/${entry.id}`, entry }))] : [r]
+      if (r.kind !== 'process' || !open().has(r.id)) return [r]
+      const cells: Item[] = [r]
+      let summary: Extract<Item, { kind: 'thinkSummary' }> | undefined
+      for (const entry of r.entries) {
+        if (entry.kind === 'think' && foldedThinking().has(r.id)) {
+          if (!summary) { summary = { kind: 'thinkSummary', id: `${r.id}/thinking`, processId: r.id, count: 0 }; cells.push(summary) }
+          summary.count++
+        } else cells.push({ kind: 'entry', id: `${r.id}/${entry.id}`, processId: r.id, entry })
+      }
+      return cells
     })
     if (awaitingFirstStep(rows(), running())) next.push({ kind: 'working', id: 'working' })
     for (const o of outbox()) if (!o.held) next.push({ kind: 'outgoing', id: o.id, message: o })
     previous = keepUnchanged(previous, next)
     return previous
   })
+  // NSH splices by object identity. Give it stable cells; changes to a cell's content are not removals.
+  const wrappers = new Map<string, { id: string }>()
+  const cells = computed(() => items().map(({ id }) => {
+    let cell = wrappers.get(id)
+    if (!cell) { cell = { id }; wrappers.set(id, cell) }
+    return cell
+  }))
+  const byId = computed(() => new Map(items().map(item => [item.id, item])))
   const viewport = signal(0)
   const heights = new Map<string, number>()
   const measured = signal(0)
   const measure = (id: string, h: number) => {
     if (heights.get(id) !== h) {
       heights.set(id, h); measured.update((n) => n + 1)
-      // Native markdown can remeasure through a shorter intermediate layout. Keep the paragraph
-      // being read in place until the person touches the list again, rather than following that resize.
-      if (readingAnchor?.id === id) list?.scrollToOffset({ offset: readingAnchor.offset, animated: false })
     }
   }
-  // A long Think cell can have both ends offscreen. Offer its own collapse control, not a global
-  // "collapse all", only while its header has scrolled away and its body is still being read.
+  // Offer the reply's collapse control while a long thought's header is offscreen.
   const readingThink = computed(() => {
     measured(); const y = scrollY(), bottom = y + viewport(); let top = 21
     for (const item of items()) {
       const height = heights.get(item.id) ?? 48
-      if (item.kind === 'entry' && item.entry.kind === 'think' && !foldedThinking().has(item.id) && top + 32 < y && top + height > y + 44 && top < bottom) return item.id
+      if (item.kind === 'entry' && item.entry.kind === 'think' && top + 32 < y && top + height > y + 44 && top < bottom) return item.processId
       top += height
     }
     return undefined
   })
   const toggleThinking = (id: string) => {
-    readingAnchor = undefined
-    atBottom.set(false)
-    foldedThinking.update((set) => { const next = new Set(set); next.has(id) ? next.delete(id) : next.add(id); return next })
-    // Pin the collapsed block's own header after remeasurement, not the chat's start or latest reply.
-    setTimeout(() => { const index = items().findIndex((item) => item.id === id); if (index >= 0) list?.scrollToIndex({ index, animated: false, viewPosition: 0 }) }, 30)
+    following.set(false)
+    const next = new Set(foldedThinking())
+    next.has(id) ? next.delete(id) : next.add(id)
+    if (next.size) foldedBySession.set(props.sessionId, next); else foldedBySession.delete(props.sessionId)
+    foldedThinking.set(next)
+    setTimeout(() => {
+      const index = items().findIndex(item => (item.kind === 'thinkSummary' || (item.kind === 'entry' && item.entry.kind === 'think')) && item.processId === id)
+      if (index >= 0) scrollTop(index)
+    }, 30)
   }
   const anchor = signal<string | undefined>(undefined)
-  const below = computed(() => {
+  const below = () => {
     measured(); const a = anchor(), all = items(); const i = a ? all.findIndex((x) => x.id === a) : -1
     if (i < 0) return -1
     let h = 0
     for (let j = i; j < all.length; j++) h += heights.get(all[j]!.id) ?? 48
     return h
-  })
+  }
   // While the turn fits, each growth keeps the end in sight; a reply that outgrew the screen goes on out of sight: offer
   // the way down (scrolling there takes it away).
+  let followTimer: ReturnType<typeof setTimeout> | undefined
   effect(() => {
     const h = below(), v = viewport()
-    if (followsEnd(h, v)) { if (atBottom()) setTimeout(() => list?.scrollToEnd({ animated: true }), 30) }
-    else if (h > v - PADDING + 24) atBottom.set(false)
+    if (h >= 0 && v > 0 && !followsEnd(h, v)) { anchor.set(undefined); following.set(false); return }
+    if (following() && !touching && followTimer === undefined) followTimer = setTimeout(() => {
+      followTimer = undefined
+      if (following() && !touching) scrollEnd(false)
+    }, 30)
   })
-  // The list getting shorter (the activity pinned above the composer, the keyboard) keeps the end in sight when it was there.
-  effect(() => { viewport(); if (untracked(atBottom)) setTimeout(() => list?.scrollToEnd({ animated: true }), 30) })
-  const pin = (id: string) => { anchor.set(id); atBottom.set(true); setTimeout(() => list?.scrollToEnd({ animated: true }), 50) }
+  cleanup(() => clearTimeout(followTimer))
+  const pin = (id: string) => { following.set(true); anchor.set(id); scrollEnd(true) }
 
   // The last answer of each finished turn carries its Copy button, as in ChatGPT's and Claude's apps.
   const ends = computed(() => turnEnds(rows(), running()))
@@ -236,6 +266,9 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
   const workActive = () => { asks(); return running() && appActive() && props.isCurrent?.() !== false && !error() && (trying() || connection() === 'online') && !pending.sessionsWaiting().includes(props.sessionId) }
   const toggle = (id: string) => { LayoutAnimation.configureNext(LayoutAnimation.create(180, 'easeInEaseOut', 'opacity')); open.update((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n }) }
   const canSend = computed(() => (Boolean(draft().trim()) || attached().length > 0) && !uploading())
+  let guardNextStop = false, stopAfter = 0
+  // Stop replaces Send under the finger. Ignore a second tap for 1.5 s from that swap.
+  effect(() => { if (running() && !canSend() && guardNextStop) { guardNextStop = false; stopAfter = Date.now() + 1500 } })
   const mark = (id: string, change: Partial<Outgoing>) => outbox.update((l) => l.map((o) => (o.id === id ? { ...o, ...change } : o)))
   // The outgoing id is the prompt's requestId, so sending it again after an unclear failure is the same request.
   const deliver = async (o: Outgoing) => {
@@ -249,15 +282,32 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
       if (outbox().some((x) => x.id === o.id)) mark(o.id, { state: 'queued', acceptedAt: Date.now() })
     } catch (e) { haptic('reject'); mark(o.id, { state: 'failed', error: readable(e) }) }
   }
+  const enqueue = (text: string, drafts: Outgoing['drafts']) => {
+    const o = outgoing(`phone-${Date.now().toString(36)}-${requestCounter++}`, text, drafts, rows(), outbox(), running())
+    outbox.update((l) => [...l, o]); if (!o.held) pin(o.id)
+    void deliver(o)
+  }
+  const resent = signal('')
+  const resendPrompt = computed(() => {
+    const last = lastFailure()
+    if (!last?.promptId || last.id === resent() || outbox().length || !live() || (!trying() && connection() !== 'online')) return
+    if (failedEnding() !== undefined && (continuationBlocked() || !['unavailable', 'unsupported'].includes(continuationState().status))) return
+    const prompt = rows().find(r => r.id === last.promptId)
+    if (prompt?.kind === 'user' && !prompt.attachments.length) return prompt
+  })
+  const resend = () => {
+    const prompt = resendPrompt()
+    if (!prompt || fold.running) return
+    resent.set(lastFailure()!.id); enqueue(prompt.text, [])
+  }
   const submit = () => {
     if (!canSend()) return
     // A line naming one of DSH's commands runs it, as the Desktop composer does; a skill is sent as a message.
     if (!attached().length && route(draft(), commands()) === 'command') return void runTyped(draft().trim())
     // Sent while the agent works, it waits in the queue above the composer; the chat stays where it is.
-    const o = outgoing(`phone-${Date.now().toString(36)}-${requestCounter++}`, draft(), attached(), rows(), outbox(), running())
+    guardNextStop = !running()
+    enqueue(draft(), attached())
     draft.set(''); attached.set([]); composerHeight.set(LINE)
-    outbox.update((l) => [...l, o]); if (!o.held) pin(o.id)
-    deliver(o)
   }
   const queue = computed(() => waiting(inbox(), outbox()))
   const drop = (id: string) => {
@@ -309,6 +359,7 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
     const next = insertMention(draft(), at, referenceText(i)); setDraft(next.text, next.caret)
   }
   const cancel = async () => {
+    if (!canSend() && Date.now() < stopAfter) return
     try {
       if (child) await interruptChild(dsh(), child.parentSessionId, props.sessionId)
       else await dsh().rpc('session/cancel', { request: { sessionId: props.sessionId } })
@@ -319,28 +370,35 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
     <View class="flex-1 bg-background pb-[env(keyboard-inset-height)]" onLayout={(e) => paneWidth.set(e.bounds.size.width)}>
       <ConnectionBar />
       <SavedCopy at={!live() || connection() !== 'online' ? copiedAt() : 0} failed={cache?.failed() ?? false} />
-      <View class="flex-1" onTouchStart={() => { readingAnchor = undefined; if (todosOpen()) todosOpen.set(false) }}>
-      <List ref={list} each={items()} keyExtractor={(r) => r.id} estimatedItemSize={48} testID="thread" style={{ flex: 1, opacity: placed() ? 1 : 0 }} class="transition-opacity duration-150" scrollbar={false}
+      <View class="flex-1" onTouchStart={() => { userMoved = true; touching = true; if (todosOpen()) todosOpen.set(false) }} onTouchEnd={() => { touching = false }} onTouchCancel={() => { touching = false }}>
+      <List ref={list} each={cells()} keyExtractor={(r) => r.id} estimatedItemSize={48} testID="thread" style={{ flex: 1, opacity: placed() ? 1 : 0 }} class="transition-opacity duration-150" scrollbar={false}
         onLayout={(e) => viewport.set(e.bounds.size.height)}
         maintainVisibleContentPosition={{}} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled"
         contentStyle={{ paddingHorizontal: contentInset(), paddingTop: 21, paddingBottom: 4 }} scrollEventThrottle={50}
-        onScroll={(e) => { scrollY.set(e.offset.y); atBottom.set(e.offset.y + e.size.height >= e.contentSize.height - 80) }}>
-        {(r) => <RowView sessionId={props.sessionId} item={r} line={line} live={() => running() && r().id === lastProcess()} open={() => open().has(r().id)} toggle={() => toggle(r().id)}
+        onScrollDragStart={() => { userMoved = true }}
+        onScroll={(e) => { scrollY.set(e.offset.y); if (e.offset.y + e.size.height >= e.contentSize.height - 24) following.set(true); else if (userMoved) following.set(false) }}>
+        {(r) => {
+          let last: Item
+          const item = computed(() => last = byId().get(r().id) ?? last)
+          return <RowView sessionId={props.sessionId} item={item} line={line} live={() => running() && r().id === lastProcess()} open={() => open().has(r().id)} toggle={() => toggle(r().id)}
           animateWork={() => workActive() && r().id === workRow()}
-          thinkingOpen={() => !foldedThinking().has(r().id)} toggleThinking={() => toggleThinking(r().id)}
-          continuation={{ visible: () => !trying() && failedEnding() !== undefined && r().id === `failure:${failedEnding()}`, state: continuationState, blocked: continuationBlocked, send: continueGeneration, refresh: refreshContinuation }}
-          onHeight={(h) => measure(r().id, h)} busy={running} retry={(o) => deliver(o)} discard={drop} ends={() => ends().has(r().id)} fresh={fresh} />}
+          toggleThinking={toggleThinking}
+          canResend={() => lastFailure()?.id === r().id && !!resendPrompt()} resend={resend}
+          continuation={{ visible: () => failedEnding() !== undefined && r().id === `failure:${failedEnding()}`, state: continuationState, blocked: continuationBlocked, send: continueGeneration, refresh: refreshContinuation }}
+          onHeight={(h) => measure(r().id, h)} busy={running} retry={(o) => deliver(o)} discard={drop} ends={() => ends().has(r().id)} fresh={fresh} /> }}
       </List>
       <If when={readingThink()}>
-        <View role="button" testID="think-collapse-reading" accessibilityLabel={S.collapseThink} onPress={() => { const id = readingThink(); if (id) toggleThinking(id) }}
-          class="absolute top-2 right-4 flex-row items-center gap-1 rounded-full border border-border bg-card px-3 py-2 shadow-sm active:bg-secondary">
-          <Chevron dir="up" font={13} /><Text class="text-foreground text-[13px] font-medium">{S.collapseThink}</Text>
+        <View class="absolute top-0 left-0 right-0 h-[34px] flex-row items-center justify-between bg-background border-b border-border" style={{ paddingHorizontal: contentInset() }}>
+          <Text class="text-muted-foreground text-[12px] leading-[18px] font-medium">{S.think}</Text>
+          <View role="button" testID="think-collapse-reading" accessibilityLabel={S.collapseThink} onPress={() => { const id = readingThink(); if (id) toggleThinking(id) }} class="h-full flex-row items-center gap-1 active:opacity-60">
+            <Chevron dir="up" font={12} /><Text class="text-muted-foreground text-[13px]">{S.collapseThink}</Text>
+          </View>
         </View>
       </If>
       </View>
-      <View role="button" accessibilityLabel={S.latest} testID={loaded() && !atBottom() ? 'latest' : undefined} onPress={toEnd}
-        class={`absolute self-center w-[34px] h-[34px] rounded-full border border-border bg-card shadow-sm items-center justify-center active:opacity-70 transition-all ${loaded() && !atBottom() ? 'opacity-100 scale-100 duration-[180ms]' : 'opacity-0 scale-90 duration-[120ms]'}`}
-        style={{ bottom: 116 + (keyboardFrame().height > 0 ? 0 : insets().bottom), transitionTimingFunction: STANDARD, pointerEvents: loaded() && !atBottom() ? 'auto' : 'none' }}>
+      <View role="button" accessibilityLabel={S.latest} testID={loaded() && !following() ? 'latest' : undefined} onPress={toEnd}
+        class={`absolute self-center w-[34px] h-[34px] rounded-full border border-border bg-card shadow-sm items-center justify-center active:opacity-70 transition-all ${loaded() && !following() ? 'opacity-100 scale-100 duration-[180ms]' : 'opacity-0 scale-90 duration-[120ms]'}`}
+        style={{ bottom: 116 + (keyboardFrame().height > 0 ? 0 : insets().bottom), transitionTimingFunction: STANDARD, pointerEvents: loaded() && !following() ? 'auto' : 'none' }}>
         <Icon name="chevronDown" size={18} class="tint-foreground" />
       </View>
       <If when={props.where && loaded() && !items().length}><BlankChat title={props.where!.title} path={props.where!.path} /></If>
@@ -417,15 +475,21 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
 }
 
 /** One cell; it reads `props.item()` where it is used because the List reuses cells for other rows. */
-function RowView(props: { sessionId: string; item: () => Item; line: () => LiveLine; live: () => boolean; animateWork: () => boolean; open: () => boolean; toggle: () => void; thinkingOpen: () => boolean; toggleThinking: () => void; onHeight: (h: number) => void; busy: () => boolean; retry: (o: Outgoing) => void; discard: (id: string) => void; ends: () => boolean; fresh: (id: string) => boolean; continuation: { visible: () => boolean; state: () => ContinuationState; blocked: () => 'offline' | 'draft' | undefined; send: () => void; refresh: () => void } }) {
+function RowView(props: { sessionId: string; item: () => Item; line: () => LiveLine; live: () => boolean; animateWork: () => boolean; open: () => boolean; toggle: () => void; toggleThinking: (id: string) => void; onHeight: (h: number) => void; busy: () => boolean; retry: (o: Outgoing) => void; discard: (id: string) => void; ends: () => boolean; fresh: (id: string) => boolean; canResend: () => boolean; resend: () => void; continuation: { visible: () => boolean; state: () => ContinuationState; blocked: () => 'offline' | 'draft' | undefined; send: () => void; refresh: () => void } }) {
   const kind = () => props.item().kind
   const sent = () => { const i = props.item(); return i.kind === 'outgoing' ? [i.message] : [] }
   const text = () => (props.item() as { text?: string }).text ?? ''
   const process = () => (kind() === 'process' ? [props.item() as Process] : [])
   const entry = () => { const i = props.item(); return i.kind === 'entry' ? [i] : [] }
   return (
-    <View class={kind() === 'entry' ? 'pb-[6px]' : kind() === 'process' && props.open() ? 'pb-[6px]' : 'pb-4'} onLayout={(e) => props.onHeight(e.bounds.size.height)}>
-      <Each of={entry()} key={(e) => e.id}>{(e) => <EntryView entry={() => e().entry} open={props.thinkingOpen} toggle={props.toggleThinking} />}</Each>
+    <View class={kind() === 'entry' || kind() === 'thinkSummary' || (kind() === 'process' && props.open()) ? 'pb-[6px]' : 'pb-4'} onLayout={(e) => props.onHeight(e.bounds.size.height)}>
+      <Each of={entry()} key={(e) => e.id}>{(e) => <EntryView entry={() => e().entry} toggle={() => props.toggleThinking(e().processId)} />}</Each>
+      <Each of={kind() === 'thinkSummary' ? [props.item() as Extract<Item, { kind: 'thinkSummary' }>] : []} key={(s) => s.id}>{(s) => (
+        <View role="button" testID={`think-summary-${s().processId}`} accessibilityLabel={S.expandThink} accessibilityState={{ expanded: false }} onPress={() => props.toggleThinking(s().processId)}
+          class="ml-[2px] pl-[14px] border-l border-border self-stretch flex-row items-center gap-1 py-2 active:opacity-60">
+          <Text class="text-muted-foreground text-[12px] leading-[18px] font-medium">{`${S.think} · ${s().count}`}</Text><Chevron dir="down" font={12} />
+        </View>
+      )}</Each>
       <If when={kind() === 'user'}>
         <View class="items-end">
           <SentAttachments sessionId={props.sessionId} items={() => (props.item() as { attachments?: Attached[] }).attachments ?? []} />
@@ -437,6 +501,7 @@ function RowView(props: { sessionId: string; item: () => Item; line: () => LiveL
       <Each of={kind() === 'command' ? [props.item() as CommandRow] : []} key={(c) => c.id}>{(c) => <CommandView command={c} />}</Each>
       <Each of={kind() === 'failure' ? [props.item() as Extract<Row, { kind: 'failure' }>] : []} key={(f) => f.id}>{(f) => <FailureView failure={f} />}</Each>
       <If when={props.continuation.visible()}><ContinuationView {...props.continuation} /></If>
+      <If when={props.canResend()}><View role="button" testID="resend" accessibilityLabel={S.resend} onPress={props.resend} class="mt-2 self-start rounded-[10px] border border-border bg-secondary px-3 py-3 active:opacity-60"><Text class="text-foreground text-[14px] font-medium">{S.resend}</Text></View></If>
       <If when={kind() === 'notice'}>
         <Text testID={(props.item() as Extract<Row, { kind: 'notice' }>).source === 'retry' ? 'continuation-receipt' : undefined} class="text-muted-foreground text-[13px] leading-[18px] line-clamp-3">{(props.item() as Extract<Row, { kind: 'notice' }>).source === 'retry' ? C.receipt : text()}</Text>
       </If>
@@ -503,25 +568,23 @@ function ProcessView(props: { process: () => Process; line: () => LiveLine; live
 }
 
 /** One entry of an open turn, indented under it: Think with its formatted text, or a tool call. */
-function EntryView(props: { entry: () => Entry; open: () => boolean; toggle: () => void }) {
+function EntryView(props: { entry: () => Entry; toggle: () => void }) {
   const think = () => { const e = props.entry(); return e.kind === 'think' ? [e] : [] }
   const step = () => { const e = props.entry(); return e.kind === 'step' ? [e.step] : [] }
   return (
     <View class="ml-[2px] pl-[14px] border-l border-border">
       <Each of={think()} key={(e) => e.id}>{(e) => (
         <View class="self-stretch gap-[2px]">
-          <View role="button" testID={`think-toggle-${e().id}`} accessibilityLabel={props.open() ? S.collapseThink : S.expandThink} accessibilityState={{ expanded: props.open() }} onPress={props.toggle}
+          <View role="button" testID={`think-toggle-${e().id}`} accessibilityLabel={S.collapseThink} accessibilityState={{ expanded: true }} onPress={props.toggle}
             class="self-stretch flex-row items-center gap-1 py-2 active:opacity-60">
-            <Text class="text-muted-foreground text-[12px] leading-[18px] font-medium">{S.think}</Text><Chevron dir={props.open() ? 'up' : 'down'} font={12} />
+            <Text class="text-muted-foreground text-[12px] leading-[18px] font-medium">{S.think}</Text><Chevron dir="up" font={12} />
           </View>
-          <If when={props.open()}>
           {/* formatted, as DSH Desktop shows expanded thinking */}
           <TextView markdown={e().text} classes={{ root: 'text-muted-foreground text-[13px] leading-5', code: 'font-mono text-[12px]', codeBlock: 'font-mono text-[12px] bg-card border border-border rounded-[8px]' }} />
           <View role="button" testID={`think-collapse-${e().id}`} accessibilityLabel={S.collapseThink} onPress={props.toggle}
             class="self-start flex-row items-center gap-1 rounded-[8px] border border-border bg-card px-3 py-2 my-2 active:bg-secondary">
             <Chevron dir="up" font={12} /><Text class="text-muted-foreground text-[13px]">{S.collapseThink}</Text>
           </View>
-          </If>
         </View>
       )}</Each>
       <Each of={step()} key={(st) => st.callId}>{(st) => <StepView step={st()} />}</Each>

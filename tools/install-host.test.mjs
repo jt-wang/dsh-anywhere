@@ -63,9 +63,9 @@ test('an explicit --dsh-version re-declares an existing installation after a DSH
   assert.match(profile(), /dshVersion: '0\.2\.1-rc\.3'/);
   assert.doesNotMatch(profile(), /0\.2\.1-rc\.2/);
 
-  const unsupported = run('--dsh-version', '0.9.9', '--activate');
+  const unsupported = run('--dsh-version', '1.0.0', '--activate');
   assert.notEqual(unsupported.status, 0);
-  assert.match(unsupported.stderr, /0\.9\.9/);
+  assert.match(unsupported.stderr, /1\.0\.0/);
   assert.equal(declared(), '0.2.1-rc.3', 'an unsupported version leaves the configuration unchanged');
   assert.match(profile(), /dshVersion: '0\.2\.1-rc\.3'/);
 });

@@ -21,3 +21,16 @@ test('lost speech acknowledgement confirms configured language by catalog, but d
   expect(app.texts().includes('The computer has not confirmed this value. Refresh before trying again.')).toBe(true)
   expect(app.texts().filter(t => t.includes('speech/prepare')).join('').split('speech/prepare').length).toBe(2)
 })
+
+test('a provider waiting for sign-in on the computer says where to sign in, and an unknown state its code, never Preparing or Cancel', async () => {
+  const app = await open('./fixtures/speech-settings.tsx')
+  await app.waitFor('id:speech-prepare-local')
+  await app.press('id:speech-signed-out')
+  await app.waitFor('text:Needs sign-in on your computer: DSH Desktop → Settings → Account')
+  expect(app.texts().includes('Preparing')).toBe(false)
+  expect(app.shows('id:speech-cancel-local')).toBe(false)
+  expect(app.shows('id:speech-prepare-local')).toBe(false)
+  await app.press('id:speech-unknown')
+  await app.waitFor('text:Unavailable right now (paused-by-host)')
+  expect(app.shows('id:speech-cancel-local')).toBe(false)
+})

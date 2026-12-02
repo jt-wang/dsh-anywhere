@@ -279,21 +279,25 @@ test('disable last notification device returns HTTP reset and sends reset on its
 
 test('prompt admission bypasses a five-second catalog and retains point authorization', { timeout: 20000 }, async t => {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'prompt-latency-'))), frame = structuredClone(opening);
-  frame.header.cwd = dir; let lists = 0, prompts = 0;
+  frame.header.cwd = dir; let lists = 0, prompts = 0, promptAt = 0;
   const adapter = await createDshAdapter({ dshVersion: '0.2.0-rc.2', workspaces: [{ id: 'alpha', name: 'Alpha', path: dir }],
     sessionHeader: async () => frame.header, sessionStatus: () => ({ running: false, updatedAt: 0 }),
     sessionController: {
       async list() { lists++; await new Promise(r => setTimeout(r, 5000)); return { items: [{ sessionId: 'session-fixture', cwd: dir, running: false, updatedAt: 0, agentAvailable: false }] }; },
       async *follow() { yield frame; }, async page() { throw Error('unexpected page'); }, async projections() { return frame.projections; },
-      async prompt() { prompts++; return { accepted: true }; }, async create() { throw Error('unexpected create'); }, cancel() {},
+      async prompt() { prompts++; promptAt ||= performance.now(); return { accepted: true }; }, async create() { throw Error('unexpected create'); }, cancel() {},
     },
   });
   t.after(() => { adapter.dispose(); rmSync(dir, { recursive: true, force: true }); });
   const { request, pair } = await setup(t, adapter), { deviceToken } = await pair();
   const begin = performance.now();
   const response = await request('/sessions/session-fixture/messages', deviceToken, 'POST', { requestId: randomUUID(), text: 'Synthetic admission only' });
-  const ms = performance.now() - begin;
-  assert.equal(response.status, 200); assert.equal(prompts, 1); assert.equal(lists, 0); assert.ok(ms < 1000, 'prompt must reach upstream under 1 second');
+  // The reply waits 25 ms for the dispatch: a slow machine gets 202 (pending) instead of 200. What counts is when the
+  // prompt reached upstream, measured there, and that the slow catalog was never listed.
+  assert.ok([200, 202].includes(response.status), `status ${response.status}`);
+  for (const end = performance.now() + 2000; !prompts && performance.now() < end;) await new Promise(r => setTimeout(r, 10));
+  const ms = promptAt - begin;
+  assert.equal(prompts, 1); assert.equal(lists, 0); assert.ok(ms < 1000, 'prompt must reach upstream under 1 second');
   t.diagnostic(JSON.stringify({ admissionMs: ms, lists, prompts, slowListMs: 5000 }));
   frame.header.cwd = join(dir, 'missing');
   assert.equal((await request('/sessions/session-fixture/messages', deviceToken, 'POST', { requestId: randomUUID(), text: 'Must not execute' })).status, 404);

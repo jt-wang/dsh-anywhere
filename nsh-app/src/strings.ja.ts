@@ -39,6 +39,9 @@ export const JA: Strings = {
   allow: '許可', reject: '拒否', allowTool: (tool: string) => `${tool} を許可しますか？`, sendAnswer: '回答を送信', otherAnswer: 'その他の回答', yourAnswer: 'あなたの回答', waiting: '応答待ち',
   answerReady: '回答ができました', turnFailed: 'エラーで停止しました',
   turnError: 'このターンは失敗しました', taskStopped: 'タスクを停止しました',
+  stopped: '停止しました', resend: '再送信', recovery: {
+    auth: 'コンピュータの DSH でモデルプロバイダーの設定を開き、API キーを更新してから再送信してください。', quota: '利用枠がリセットされるのを待つか、別のモデルを選んでから再送信してください。',
+    signedOut: 'コンピュータの DSH で DeepSeek にサインインしてから再送信してください。', interrupted: '再送信すると最初からやり直せます。', other: '再送信してもう一度お試しください。失敗が続く場合はモデルを切り替えてください。' },
   failure: { auth: 'API キーが無効です', quota: 'リクエストの上限に達しました。', accountSignedOut: 'DeepSeek からサインアウトしたため停止しました。',
     interrupted: 'このターンが終わる前に DSH のプロセスが終了したため（強制終了、クラッシュ、シャットダウン時のタイムアウトなど）、DSH の再起動時にターンを閉じました。未完了のツール呼び出しの結果は不明です。',
     accountSignInRequired: 'DeepSeek にサインインし、リクエスト先がアカウント認証に対応していることを確認してください。' }, needsDecision: 'エージェントが判断を求めています', watchingTitle: (n: number) => n === 1 ? 'エージェントが作業中です' : `${n}個のエージェントが作業中です`,

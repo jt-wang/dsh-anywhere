@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Packs the built host (host/dist with the Tailcat helper of every computer DSH Desktop ships for: Apple-silicon and
-// Intel Macs, Windows x64) as the npm package @jt-wang/dsh-anywhere, which DSH Desktop installs with `dsh plugin --profile desktop add @jt-wang/dsh-anywhere` and updates with its own plugin
-// manager. The release workflow publishes this file to npm and attaches it to the GitHub release. Never use the bare
+// Intel Macs, Windows x64) as the npm package @jt-wang/dsh-anywhere, which DSH Desktop installs and updates from its Plugins page (its
+// plugin manager); `dsh plugin --profile <name> add` installs it into any other profile. The release workflow publishes this file to npm and attaches it to the GitHub release. Never use the bare
 // name `dsh-anywhere`: on npm that is another author's DSH plugin.
 //   node tools/pack-bundle.mjs [--out <dir>] [--host <built host dir>] [--only <goos-goarch>]
 // --only packs a single helper, for a CI computer that cannot build the others (Windows and Linux have no macOS SDK);

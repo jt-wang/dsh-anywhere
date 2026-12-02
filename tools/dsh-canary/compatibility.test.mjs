@@ -80,22 +80,22 @@ test('never evaluates upstream expressions; unsupported generator shapes fail cl
 });
 test('channel resolution compares baseline, latest, next and alpha without upgrading or trusting shell input', () => {
   const packument = {
-    'dist-tags': { latest: '0.2.2-rc.1', next: '0.2.2-rc.5', alpha: '0.2.3-alpha.2' },
-    versions: Object.fromEntries(['0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.2'].map(version => [version, { dist: { integrity: 'sha512-synthetic', tarball: `https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-${version}.tgz` } }])),
+    'dist-tags': { latest: '0.2.2-rc.1', next: '0.2.2-rc.5', alpha: '0.2.3-alpha.3' },
+    versions: Object.fromEntries(['0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'].map(version => [version, { dist: { integrity: 'sha512-synthetic', tarball: `https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-${version}.tgz` } }])),
   };
   const metadata = channelMetadata(packument, '0.2.2-rc.1', 'next');
   assert.equal(metadata.selected, '0.2.2-rc.5');
   assert.equal(Object.keys(metadata.versions).length, 3);
   assert.equal(metadata.releaseKey, channelMetadata(packument, '0.2.2-rc.1', '0.2.2-rc.5').releaseKey);
   const alpha = channelMetadata(packument, '0.2.2-rc.1', 'alpha');
-  assert.equal(alpha.selected, '0.2.3-alpha.2');
+  assert.equal(alpha.selected, '0.2.3-alpha.3');
   assert.equal(alpha.releaseKey, channelMetadata(packument, '0.2.2-rc.1', alpha.selected).releaseKey);
-  for (const requested of ['alpha', '0.2.3-alpha.2']) {
-    assert.equal(channelMetadata(packument, '0.2.2-rc.1', requested).baseline, '0.2.2-rc.5');
+  for (const requested of ['alpha', '0.2.3-alpha.3']) {
+    assert.equal(channelMetadata(packument, '0.2.2-rc.1', requested).baseline, '0.2.3-alpha.2');
   }
   assert.equal(channelMetadata(packument, '0.2.2-rc.1', 'next').baseline, '0.2.2-rc.1');
-  const later = { ...packument, 'dist-tags': { ...packument['dist-tags'], alpha: '0.2.3-alpha.3' },
-    versions: { ...packument.versions, '0.2.3-alpha.3': packument.versions['0.2.3-alpha.2'] } };
+  const later = { ...packument, 'dist-tags': { ...packument['dist-tags'], alpha: '0.2.3-alpha.4' },
+    versions: { ...packument.versions, '0.2.3-alpha.4': packument.versions['0.2.3-alpha.3'] } };
   assert.equal(channelMetadata(later, '0.2.2-rc.1', 'alpha').baseline, '0.2.2-rc.1');
   const withoutAlpha = { ...packument, 'dist-tags': { latest: '0.2.2-rc.1', next: '0.2.2-rc.5' } };
   assert.equal(channelMetadata(withoutAlpha, '0.2.2-rc.1', 'latest').selected, '0.2.2-rc.1');
@@ -114,8 +114,8 @@ test('an invalid review file does not block metadata and produces a static inspe
   await writeFile(review, '{');
   const dist = { integrity: 'sha512-synthetic', tarball: 'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh.tgz' };
   const packument = {
-    'dist-tags': { latest: '0.2.2-rc.5', next: '0.2.2-rc.5', alpha: '0.2.3-alpha.2' },
-    versions: { '0.2.2-rc.5': { dist }, '0.2.3-alpha.2': { dist } },
+    'dist-tags': { latest: '0.2.2-rc.5', next: '0.2.2-rc.5', alpha: '0.2.3-alpha.3' },
+    versions: { '0.2.2-rc.5': { dist }, '0.2.3-alpha.2': { dist }, '0.2.3-alpha.3': { dist } },
   };
   const mockFetch = `globalThis.fetch = async url => Response.json(String(url).startsWith('https://registry.npmjs.org/') ? ${JSON.stringify(packument)} : {})`;
   const script = fileURLToPath(new URL('./compatibility.mjs', import.meta.url));
@@ -123,8 +123,8 @@ test('an invalid review file does not block metadata and produces a static inspe
   const metadata = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(mockFetch)}`, script, 'metadata', '--baseline-version', '0.2.2-rc.1', '--requested', 'alpha', ...common], { encoding: 'utf8' });
   assert.equal(metadata.status, 0, metadata.stderr);
   const channels = JSON.parse(await readFile(path.join(output, 'channels.json'), 'utf8'));
-  assert.equal(channels.selected, '0.2.3-alpha.2');
-  assert.equal(channels.baseline, '0.2.2-rc.5');
+  assert.equal(channels.selected, '0.2.3-alpha.3');
+  assert.equal(channels.baseline, '0.2.3-alpha.2');
   const compare = spawnSync(process.execPath, [script, 'compare', '--baseline-root', output, '--runtime-root', output, ...common], { encoding: 'utf8' });
   assert.equal(compare.status, 1, compare.stderr);
   const report = JSON.parse(await readFile(path.join(output, 'compatibility.json'), 'utf8'));

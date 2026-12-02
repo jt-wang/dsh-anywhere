@@ -6,11 +6,11 @@ import { pathToFileURL } from 'node:url';
 import { composeRuntime, officialLoader } from './composition.mjs';
 import { opening } from './checks.mjs';
 
-// Inspected npm 0.2.2-rc.5 and 0.2.3-alpha.2 contracts: dsh-agent-team state v7/task v2,
+// Inspected npm 0.2.2-rc.5, 0.2.3-alpha.2 and 0.2.3-alpha.3 contracts (alpha.3: reviewed-0.2.3-alpha.3.json): dsh-agent-team state v7/task v2,
 // dsh-subagent catalog v3, SessionController continuation and experimental speech.
 // See .dev/team-board-rc5.md and .dev/dsh-official-alignment.md for release/roadmap evidence.
 // Later releases must be reviewed before extending this exact-version gate.
-export const featureChecksSupported = version => ['0.2.2-rc.5', '0.2.3-alpha.2'].includes(version);
+export const featureChecksSupported = version => ['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'].includes(version);
 
 /** Independent real runtime: neither plugins nor counted calls leak into controllerChecks. */
 export async function featureChecks({ runtimeRoot, directories }) {
@@ -48,7 +48,7 @@ export async function featureChecks({ runtimeRoot, directories }) {
     const { ctx, deterministic } = runtime;
     const originalStream = deterministic.stream;
     const attempts = new Map();
-    const checkChildControls = version === '0.2.3-alpha.2';
+    const checkChildControls = ['0.2.3-alpha.2', '0.2.3-alpha.3'].includes(version);
     const followUpStarted = Promise.withResolvers();
     let followUpInterrupted = false;
     deterministic.stream = async function* (options) {
@@ -245,10 +245,11 @@ export async function featureChecks({ runtimeRoot, directories }) {
     audio.writeUInt32LE(16000, 24); audio.writeUInt32LE(32000, 28);
     audio.writeUInt16LE(2, 32); audio.writeUInt16LE(16, 34);
     audio.write('data', 36); audio.writeUInt32LE(320, 40);
+    // alpha.3: every provider must accept the language hint `auto` (dsh-experimental-speech-to-text register()).
     let calls = 0;
     const transcript = { text: 'SYNTHETIC_TRANSCRIPT', audioSeconds: 0.01, inferenceSeconds: 0 };
     const remove = runtime.ctx.speechToText.register({
-      info: { id: 'synthetic-speech', name: 'Synthetic contract provider, not ASR', location: 'host-local', languages: ['en'] },
+      info: { id: 'synthetic-speech', name: 'Synthetic contract provider, not ASR', location: 'host-local', languages: version === '0.2.3-alpha.3' ? ['auto', 'en'] : ['en'] },
       async transcribe(request, signal) {
         signal.throwIfAborted();
         assert.deepEqual(request.audio, audio); assert.equal(request.language, 'en');

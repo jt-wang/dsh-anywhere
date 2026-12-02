@@ -6,7 +6,7 @@ export interface VoiceClient {
 export interface VoiceProvider {
   id: string; name?: string; location: 'host-local' | 'cloud'; languages: string[]
   setupEstimate?: { recommendedDiskBytes: number; minimumMinutes: number; maximumMinutes: number }
-  preparation: { phase: string; completedBytes?: number; totalBytes?: number; message?: string; steps?: { kind: string; status: string }[] }
+  preparation: { phase: string; reason?: string; completedBytes?: number; totalBytes?: number; message?: string; steps?: { kind: string; status: string }[] }
 }
 export interface VoiceCatalog {
   maxAudioBytes: number; maxDurationSeconds: number
@@ -20,7 +20,7 @@ export type VoicePhase = 'idle' | 'checking' | 'requesting' | 'recording' | 'tra
 /** What a tap on the microphone explains instead of recording (src/voice-design.md). */
 export type VoiceSheet =
   | { kind: 'sample' | 'offline' | 'missing' | 'cloud' | 'primer' | 'denied' }
-  | { kind: 'download' | 'preparing' | 'ready'; provider: VoiceProvider }
+  | { kind: 'download' | 'preparing' | 'ready' | 'signin' | 'unavailable'; provider: VoiceProvider }
 export interface VoiceIo {
   client: () => VoiceClient
   call: <T>(method: string, args: Record<string, unknown>) => Promise<T>
@@ -29,6 +29,8 @@ export interface VoiceIo {
   live?: (at: number, seconds: number) => void
   level?: (level: number) => void
   sheet: (sheet: VoiceSheet | undefined) => void
+  /** Every catalog a tap reads, so the microphone shows what the computer said last. */
+  catalog?: (catalog: VoiceCatalog) => void
   onText: (text: string) => void
   onError: (code: string) => void
 }
@@ -42,19 +44,30 @@ export function voiceLimits(c: VoiceCatalog) {
   return { maxAudioBytes, maxDurationSeconds }
 }
 
-const READY = ['ready', 'standby', 'waking']
+const READY = ['ready', 'standby', 'waking'], DOWNLOAD = ['unprepared', 'cancelled', 'failed'], PREPARING = ['checking', 'downloading', 'loading', 'cancelling']
+export type ProviderState = 'ready' | 'download' | 'preparing' | 'signin' | 'unavailable'
+/** What a provider's preparation lets the phone do. 0.2.3-alpha.3 added `unavailable` (reason `sign-in-required`: no
+ * DeepSeek sign-in or API key on the computer); any phase or reason this list does not know reads as unavailable with
+ * its code, never as preparing. */
+export function providerState(p: VoiceProvider['preparation']): ProviderState {
+  if (READY.includes(p.phase)) return 'ready'
+  if (DOWNLOAD.includes(p.phase)) return 'download'
+  if (PREPARING.includes(p.phase)) return 'preparing'
+  return p.phase === 'unavailable' && p.reason === 'sign-in-required' ? 'signin' : 'unavailable'
+}
+/** DSH's code for an unavailable provider: its reason, or the phase this app does not know. */
+export const unavailableCode = (p: VoiceProvider['preparation']) => (p.phase === 'unavailable' ? p.reason : p.phase) || 'unknown'
 /** The local provider the phone records for, and whether it can transcribe now. Never a desktop cloud default: the
  * catalog cannot prove its credentials, so cloud is not eligible even when registered and selected. */
-export function voiceReadiness(c: VoiceCatalog): { provider: VoiceProvider; state: 'ready' | 'download' | 'preparing' } | { state: 'cloud' | 'missing' } {
+export function voiceReadiness(c: VoiceCatalog): { provider: VoiceProvider; state: ProviderState } | { state: 'cloud' | 'missing' } {
   const locals = c.providers.filter(p => p.location === 'host-local')
   const provider = locals.find(p => p.id === c.selection.providerId) ?? locals[0]
   if (!provider) return { state: c.providers.length ? 'cloud' : 'missing' }
-  const phase = provider.preparation.phase
-  return { provider, state: READY.includes(phase) ? 'ready' : ['unprepared', 'cancelled', 'failed'].includes(phase) ? 'download' : 'preparing' }
+  return { provider, state: providerState(provider.preparation) }
 }
 
 /** A catalog read that failed: the Voice input plugin is off (or DSH predates it), or the computer is out of reach. */
-const unreachable = (e: unknown): 'missing' | 'offline' => {
+export const unreachable = (e: unknown): 'missing' | 'offline' => {
   const code = String((e as { code?: string })?.code ?? '')
   return code === 'http/404' || /not[-_ ]?found/i.test(code) || /not found/i.test(String((e as { message?: string })?.message ?? '')) ? 'missing' : 'offline'
 }
@@ -100,6 +113,7 @@ export function createVoice(io: VoiceIo) {
         try { catalog = await client.rpc<VoiceCatalog>('speech/catalog', {}) }
         catch (e) { if (mine === generation) io.sheet({ kind: unreachable(e) }); return }
         if (mine !== generation) return
+        io.catalog?.(catalog)
         const limits = voiceLimits(catalog)
         const ready = voiceReadiness(catalog)
         if (!('provider' in ready)) { io.sheet({ kind: ready.state }); return }

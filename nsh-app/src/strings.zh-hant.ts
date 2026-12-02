@@ -42,6 +42,9 @@ export const ZH_HANT: Strings = {
   allow: '允許', reject: '拒絕', allowTool: (tool: string) => `允許 ${tool}？`, sendAnswer: '傳送回答', otherAnswer: '其他回答', yourAnswer: '你的回答', waiting: '等你回覆',
   answerReady: '回答已完成', turnFailed: '因錯誤而停止',
   turnError: '本輪執行失敗', taskStopped: '任務已停止',
+  stopped: '已停止', resend: '重新傳送', recovery: {
+    auth: '請在電腦端 DSH 的模型供應商設定中更新 API 金鑰，然後重新傳送。', quota: '請等額度重設，或選擇其他模型，然後重新傳送。',
+    signedOut: '請在電腦端 DSH 中登入 DeepSeek，然後重新傳送。', interrupted: '重新傳送即可重新開始。', other: '請重新傳送以再試一次。如果仍然失敗，請切換模型。' },
   failure: { auth: 'API 金鑰無效', quota: '目前請求的額度已用完', accountSignedOut: '任務已因登出 DeepSeek 而停止。',
     interrupted: 'DSH 在本輪完成前就結束執行（例如被強制終止、當機或關閉逾時），重新啟動後本輪已中止。未完成的工具呼叫結果不明。',
     accountSignInRequired: '請先登入 DeepSeek，並確認請求位址支援帳號驗證。' }, needsDecision: '代理需要你做決定', watchingTitle: (n: number) => n === 1 ? '一個代理正在工作' : `${n} 個代理正在工作`,

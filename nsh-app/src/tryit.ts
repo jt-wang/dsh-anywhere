@@ -54,11 +54,11 @@ export function tryComputer(): { fetch: typeof fetch; socket: (url: string) => S
     answerOf('a-fix', t.fixAnswer, 1, now - hour), turnEnd(1, now - hour),
   ], 1)
   add('try-delete', t.deleteTitle, now - 120_000, true, [
-    user('u-delete', t.deleteAsk, now - 180_000), ev('turn/start', { turn: 1 }, now - 179_000),
+    ev('turn/start', { turn: 1 }, now - 180_000), user('u-delete', t.deleteAsk, now - 179_000),
     call('c-delete', 'bash', { command: 'rm -rf build/old' }, 1, now - 120_000),
   ], 1)
   add('try-name', t.nameTitle, now - 60_000, true, [
-    user('u-name', t.nameAsk, now - 90_000), ev('turn/start', { turn: 1 }, now - 89_000),
+    ev('turn/start', { turn: 1 }, now - 90_000), user('u-name', t.nameAsk, now - 89_000),
     call('c-name', 'ask_user_question', { question: t.nameQuestion }, 1, now - 60_000),
   ], 1)
   opens.set('try-approval', { kind: 'approval', eventId: 'try-approval', sessionId: 'try-delete', callId: 'c-delete',
@@ -100,8 +100,8 @@ export function tryComputer(): { fetch: typeof fetch; socket: (url: string) => S
     const words = (Array.isArray(r.content) ? r.content : []).map((b) => (b?.type === 'text' ? b.text ?? '' : '')).join('')
     if (chat.blank) { chat.blank = false; chat.title = words.slice(0, 48) || t.fixTitle; emit(ev('session/title', { title: chat.title }, Date.now()), chat) }
     const turn = ++chat.turn
-    emit(user(`u-${counter++}`, words, Date.now(), r.requestId), chat)
     emit(ev('turn/start', { turn }, Date.now()), chat)
+    emit(user(`u-${counter++}`, words, Date.now(), r.requestId), chat)
     status(chat, true)
     const callId = `c-${counter++}`
     later(chat, STEP_MS, () => emit(call(callId, 'read', { file_path: 'README.md' }, turn, Date.now()), chat))

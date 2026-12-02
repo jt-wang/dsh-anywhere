@@ -119,7 +119,7 @@ export async function coldChecks(runtime, sessionId) {
   assert.ok(row);
   assert.equal(row.agentAvailable, false);
   const snapshot = await opening(ctx.sessionController, sessionId);
-  if (['0.2.2-rc.5', '0.2.3-alpha.2'].includes(runtime.version)) {
+  if (['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'].includes(runtime.version)) {
     const metadata = snapshot.projections?.values.sessionListMetadata;
     assert.equal(metadata?.blank, false);
     assert.ok(Number.isSafeInteger(metadata.lastPromptAt) && metadata.lastPromptAt > 0);
@@ -148,7 +148,7 @@ export async function adapterChecks(runtime, module, workspace, coldSessionId) {
     assert.ok(listed.some(session => session.id === coldSessionId && session.workspaceId === workspace.id));
     const cold = await adapter.snapshot(coldSessionId, signal());
     assert.ok(cold.messages.some(message => message.text === ANSWERS.live));
-    if (['0.2.2-rc.5', '0.2.3-alpha.2'].includes(runtime.version)) {
+    if (['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'].includes(runtime.version)) {
       assert.equal(cold.session.blank, false);
     }
     const coldAbort = new AbortController();

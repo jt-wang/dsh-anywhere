@@ -21,14 +21,23 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 probe=""
 relay=""
 share=""
+dialogs=""  # Android: hide_error_dialogs as it was before the check, put back at the end
+restored=0  # 1 once putting hide_error_dialogs back failed
 stop() {
   touch "$OUT/stop"; [ -z "$share" ] || touch "$share/stop"
   [ -z "$relay" ] || wait "$relay" 2>/dev/null || true
   [ -z "$probe" ] || wait "$probe" 2>/dev/null || true
   [ -z "$share" ] || { cp "$share"/*.json "$OUT"/ 2>/dev/null || true; rm -rf "$share"; }
-  probe="" relay="" share=""  # once: the EXIT trap runs it again
+  # null: the setting was unset before the check, so it is deleted again.
+  case "$dialogs" in
+    "") ;;
+    null) "$adb" -s "$serial" shell settings delete global hide_error_dialogs </dev/null >/dev/null || restored=1 ;;
+    *) "$adb" -s "$serial" shell settings put global hide_error_dialogs "$dialogs" </dev/null >/dev/null || restored=1 ;;
+  esac
+  [ -z "$dialogs" ] || [ "$restored" = 0 ] || echo "FAIL could not put hide_error_dialogs back to \"$dialogs\" on $serial: set it by hand" >&2
+  probe="" relay="" share="" dialogs=""  # once: the EXIT trap runs it again
 }
-trap stop EXIT
+trap 'stop; [ "$restored" = 0 ] || exit 1' EXIT
 
 case "$platform" in
   ios)
@@ -66,13 +75,19 @@ case "$platform" in
     adb="${ADB:-adb}"
     serial="${ANDROID_SERIAL:-$("$adb" devices | awk 'NR>1 && $2=="device" {print $1; exit}')}"
     [ -n "$serial" ] || { echo "no Android device" >&2; exit 2; }
+    # nsh test runs the app on the first device adb lists, whatever ANDROID_SERIAL says: the probe must watch that one.
+    first="$("$adb" devices | awk 'NR>1 && $2=="device" {print $1; exit}')"
+    [ "$first" = "$serial" ] || { echo "nsh test would run on $first, not $serial: leave only $serial connected" >&2; exit 2; }
     export ANDROID_SERIAL="$serial"
     dpi=$("$adb" -s "$serial" shell wm density | tr -d '\r' | awk -F': ' '/Override/ {o=$2} /Physical/ {p=$2} END {print o ? o : p}')
     python3 -c "print(${dpi} / 160)" > "$OUT/density.txt"
     dump() { "$adb" -s "$serial" exec-out uiautomator dump /dev/tty </dev/null 2>/dev/null | sed -n 's/.*\(<?xml.*<\/hierarchy>\).*/\1/p'; }
-    # A slow emulator's launcher or System UI can put "<name> isn't responding" over the screen. Before the
-    # test only, while no app of ours runs, tap Wait on such a dialog (header-check.py anr confirms it is the system's,
-    # for the launcher or System UI). During the test the probe never taps for it: the dump keeps it, and
+    # A slow emulator's launcher or System UI can put "<name> isn't responding" over the screen, also while the test
+    # builds the runtime (16 minutes on a runner) and with the app open. So the check turns Android's error dialogs off
+    # for its run (hide_error_dialogs, put back at the end): Android then shows no dialog, and may kill the app that
+    # is not responding instead of waiting. Our app's own ANRs still fail the check, from the am_anr events below. A dialog already open stays: before the test only,
+    # while no app of ours runs, tap Wait on it (header-check.py anr confirms it is the system's, for the launcher or
+    # System UI). During the test the probe never taps for it: the dump keeps it, a screenshot shows the screen, and
     # header-check.py fails that marker with what the dump shows.
     clear_system_anr() {
       local d btn
@@ -93,11 +108,18 @@ case "$platform" in
     done
     [ "$("$adb" -s "$serial" shell getprop sys.boot_completed </dev/null | tr -d '\r')" = 1 ] || { echo "Android did not finish booting" >&2; exit 2; }
     sleep 5
+    before="$("$adb" -s "$serial" shell settings get global hide_error_dialogs </dev/null | tr -d '\r')" \
+      && [ -n "$before" ] || { echo "could not read hide_error_dialogs on $serial" >&2; exit 2; }
+    dialogs="$before"
+    "$adb" -s "$serial" shell settings put global hide_error_dialogs 1 </dev/null
+    # The ANR events read at the end must be this run's: no check without a cleared log.
+    "$adb" -s "$serial" logcat -b events -c </dev/null || { echo "could not clear the events log on $serial" >&2; exit 2; }
     clear_system_anr
     (
       while [ ! -f "$OUT/stop" ]; do
         for png in "$OUT"/*.png; do
           [ -f "$png" ] || continue
+          case "$png" in *.screen.png) continue ;; esac  # the probe's own screenshot of a covered screen, not a marker
           xml="${png%.png}.xml"
           [ -f "$xml" ] && continue
           sleep 1  # the screenshot is taken; let the frame after it settle
@@ -108,7 +130,10 @@ case "$platform" in
           # A dump without the app, or with a system dialog over it: keep the dump and focus, send no taps onto it
           # (header-check.py fails the marker with what the dump shows).
           covered="$(python3 "$ROOT/tools/header-check.py" covered "$xml")"
-          if [ -n "$covered" ]; then echo "header-check: $(basename "${png%.png}"): $covered; no taps sent" >&2; continue; fi
+          if [ -n "$covered" ]; then
+            "$adb" -s "$serial" exec-out screencap -p > "${png%.png}.screen.png" </dev/null 2>/dev/null || rm -f "${png%.png}.screen.png"
+            echo "header-check: $(basename "${png%.png}"): $covered; no taps sent" >&2; continue
+          fi
           # The chats page itself (<page>-<connection>-<scheme>): tap ⋯ near its edges and inside its hit slop, and
           # look for the menu after each; Back closes it before the test goes on.
           name="$(basename "${png%.png}")"
@@ -156,6 +181,22 @@ if [ "$platform" = ios ]; then
 else
   (cd "$APP" && "$NSH" test --target "$platform" src/header.test.tsx) || status=$?
 fi
+if [ "$platform" = android ]; then
+  # Android handled every ANR itself during the run, with no dialog (hide_error_dialogs): say which, and fail on our
+  # app's own. A log that cannot be read fails too: it is no evidence that no ANR happened.
+  if events="$("$adb" -s "$serial" logcat -b events -d -s am_anr </dev/null)"; then
+    anrs="$(grep am_anr <<<"$events" || true)"
+    if [ -z "$anrs" ]; then echo "header-check: no ANR during the run (events log read)" >&2
+    else printf 'header-check: ANRs during the run, handled by Android without a dialog:\n%s\n' "$anrs" >&2; fi
+    # am_anr is [user,pid,process,flags,reason]: only the process counts; a launcher ANR's reason may name our app.
+    if sed -n 's/.*am_anr *: \[[^,]*,[^,]*,\([^,]*\),.*/\1/p' <<<"$anrs" | grep -qE '^com\.longbridge\.nsh\.host(:.*)?$'; then
+      echo "FAIL the app itself was not responding during the run" >&2; status=1
+    fi
+  else
+    echo "FAIL could not read the events log on $serial, so ANRs during the run are unknown" >&2; status=1
+  fi
+fi
 stop
+[ "$restored" = 0 ] || status=1
 python3 "$ROOT/tools/header-check.py" "$OUT" || status=1
 exit "$status"

@@ -17,7 +17,7 @@ const MAX_LINE = 64 * 1024;
 const ADDRESS = /^tc[\x21-\x7e]{1,2046}$/, PRIVATE_KEY = /^privkey:[0-9a-f]{64}$/, PROOF = /^[A-Za-z0-9_-]{43}$/;
 const EVENT_FIELDS: Record<string, string[]> = {
   ready: ['address'], persist: ['id', 'state', 'allowedClients'], pairing: ['address', 'port', 'key', 'proof', 'expiresAt'],
-  paired: ['address', 'client'], pairingClosed: [], error: ['code'],
+  paired: ['address', 'client', 'window'], pairingClosed: [], error: ['code'],
   // Emoji windows (TailPocket v2 invites): the invite to show, then one question per phone for the computer's user.
   pairing2: ['invite', 'expiresAt'], pairRequest: ['device', 'route', 'emoji'], pairRequestCancelled: [],
 };
@@ -88,19 +88,35 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
   // Helper-side allowlist as last persisted; the database is authoritative for what it should be.
   let helperAllowed: string[] = [], allowedInFlight: string | undefined;
   let active: (TailcatPairingRequest & { windowExpiresAt?: number }) | undefined;
+  // The offer of each window asked for, by request id: a paired event names its window, also one a newer replaced.
+  const windows = new Map<string, { pairingHash: string; offerExpiresAt: number }>();
 
   function write(value: unknown) {
     if (!child?.stdin?.writable) return;
     child.stdin.write(JSON.stringify(value) + '\n');
   }
+  // The window the helper has open: set by its pairing (or pairing2) event, not when we ask for the next window. Until
+  // that event, a persist or an old helper's paired without window still comes from the window before, or none.
+  let shown: { pairingHash: string; offerExpiresAt: number; expiresAt: number } | undefined;
+  // The offers of the windows this helper process opened that may still pair a phone. The helper reports a phone of
+  // a window a newer one replaced, too, at any later time: a window leaves only when its phone paired or it closed
+  // (pairingClosed), or with the process. An old helper's paired without window, while another window is here, may
+  // be either one's: it is refused and the helper restarted, which ends the earlier windows.
+  const unfinished = new Set<string>();
+  function show(next: typeof shown) {
+    shown = next;
+    if (next) unfinished.add(next.pairingHash);
+  }
   function activePairing() {
-    return active && (active.windowExpiresAt === undefined || active.windowExpiresAt > Date.now()) ? { pairingHash: active.pairingHash, offerExpiresAt: active.offerExpiresAt } : undefined;
+    return shown && shown.expiresAt > Date.now() ? { pairingHash: shown.pairingHash, offerExpiresAt: shown.offerExpiresAt } : undefined;
   }
   function handle(event: Record<string, unknown>) {
     const kind = event.event;
     if (typeof kind !== 'string' || !EVENT_FIELDS[kind]) return;
     const fields = EVENT_FIELDS[kind]!;
-    if (Object.keys(event).length !== fields.length + 1 || fields.some(field => !(field in event))) return;
+    // A helper from before window names sends paired without one; nothing else may be missing or extra.
+    const optional = kind === 'paired' && !('window' in event) ? 1 : 0;
+    if (Object.keys(event).length !== fields.length + 1 - optional || fields.some(field => !(field in event) && !(optional && field === 'window'))) return;
     if (kind === 'ready' && typeof event.address === 'string' && (event.address === '' || ADDRESS.test(event.address))) {
       ready = true; address = event.address; phase = 'ready'; retryAt = undefined; failures = 0; state.updateTailcatStatus(address, true, 'ready'); sweep();
     } else if (kind === 'persist' && typeof event.id === 'string' && event.id.length <= 32) {
@@ -116,16 +132,30 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
         typeof event.key === 'string' && PRIVATE_KEY.test(event.key) && typeof event.proof === 'string' && PROOF.test(event.proof) &&
         Number.isSafeInteger(event.expiresAt) && (event.expiresAt as number) * 1000 > Date.now()) {
       const expiresAt = (event.expiresAt as number) * 1000;
-      if (state.openTailcatPairing(active.id, event.address, event.key, event.proof, expiresAt)) active.windowExpiresAt = expiresAt;
-      else active = undefined;
+      if (state.openTailcatPairing(active.id, event.address, event.key, event.proof, expiresAt)) { active.windowExpiresAt = expiresAt; show({ pairingHash: active.pairingHash, offerExpiresAt: active.offerExpiresAt, expiresAt }); }
+      else { active = undefined; show(undefined); }
     } else if (kind === 'paired' && typeof event.client === 'string' && TAILCAT_CLIENT.test(event.client) && typeof event.address === 'string' && ADDRESS.test(event.address)) {
-      try { state.recordTailcatPaired(event.client, activePairing()); } catch { /* invalid key: sweep removes it */ }
+      // The offer of the window the phone paired through, which may be one a newer window replaced.
+      try {
+        if (typeof event.window === 'string') {
+          const pairing = windows.get(event.window);
+          state.recordTailcatPaired(event.client, pairing);
+          if (pairing) unfinished.delete(pairing.pairingHash);
+        } else if ([...unfinished].some(hash => hash !== shown?.pairingHash)) {
+          // The earlier way (never for a revoked key), here unclear: the key is dropped and the phone pairs again.
+          state.recordTailcatPaired(event.client, undefined, false);
+          child?.kill();
+        } else {
+          state.recordTailcatPaired(event.client, activePairing(), false);
+          if (shown) unfinished.delete(shown.pairingHash);
+        }
+      } catch { /* invalid key: sweep removes it */ }
       address = event.address; state.updateTailcatStatus(address, true, 'ready');
     } else if (kind === 'pairing2' && active?.emoji && typeof event.invite === 'string' && event.invite.length <= 16_384 &&
         Number.isSafeInteger(event.expiresAt) && (event.expiresAt as number) * 1000 > Date.now()) {
       const expiresAt = (event.expiresAt as number) * 1000;
-      if (state.openTailcatPairing2(active.id, event.invite, expiresAt)) active.windowExpiresAt = expiresAt;
-      else active = undefined;
+      if (state.openTailcatPairing2(active.id, event.invite, expiresAt)) { active.windowExpiresAt = expiresAt; show({ pairingHash: active.pairingHash, offerExpiresAt: active.offerExpiresAt, expiresAt }); }
+      else { active = undefined; show(undefined); }
     } else if (kind === 'pairRequest' && active?.emoji && typeof event.device === 'string' && typeof event.route === 'string' && Array.isArray(event.emoji) &&
         event.emoji.length <= 4 && event.emoji.every(item => typeof item === 'string' && item.length <= 16)) {
       answered = false;
@@ -135,11 +165,13 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
     } else if (kind === 'pairingClosed') {
       // An emoji window that closes without a phone was refused, left or expired: the CLI waiting on it says so.
       if (active && (active.windowExpiresAt === undefined || active.emoji)) state.failTailcatPairing(active.id);
-      active = undefined;
+      if (shown) unfinished.delete(shown.pairingHash);
+      active = undefined; shown = undefined;
     } else if (kind === 'error') {
       if (event.code === 'start-failed') startFailed = true;
       // Fixed vocabulary only; a failed pair request releases the CLI waiter now.
-      if (active && active.windowExpiresAt === undefined) { state.failTailcatPairing(active.id); active = undefined; }
+      // Which window the helper has open after a failed pair is unknown: no event is tagged with one until the next.
+      if (active && active.windowExpiresAt === undefined) { state.failTailcatPairing(active.id); active = undefined; show(undefined); }
       allowedInFlight = undefined;
     }
   }
@@ -151,7 +183,7 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
     const env = process.platform === 'darwin' ? { ...process.env, SSL_CERT_FILE: process.env.SSL_CERT_FILE || '/etc/ssl/cert.pem' } : process.env;
     try { proc = spawn(helper.command, helper.args, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env }); }
     catch { scheduleRestart(); return; }
-    child = proc; buffer = ''; ready = false; allowedInFlight = undefined; active = undefined; startFailed = false;
+    child = proc; buffer = ''; ready = false; allowedInFlight = undefined; active = undefined; shown = undefined; unfinished.clear(); startFailed = false;
     if (phase !== 'waiting-for-network') phase = 'starting';
     proc.on('error', () => {});
     proc.stdin?.on('error', () => {});
@@ -189,7 +221,7 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
     if (active?.windowExpiresAt !== undefined && active.windowExpiresAt <= Date.now()) active = undefined;
     if (active?.windowExpiresAt !== undefined && state.tailcatPairingRequest(active.id)?.status === 'failed') {
       // The CLI gave up on this pairing (refused, too many attempts, interrupted): close the window now.
-      active = undefined; write({ command: 'cancelPairing' }); return;
+      active = undefined; show(undefined); write({ command: 'cancelPairing' }); return;
     }
     if (active?.emoji && active.windowExpiresAt !== undefined && !answered) {
       // The CLI answers the helper's question through the database.
@@ -200,7 +232,10 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
     if (!next || next.id === active?.id) return;
     // One window at a time; a newer request replaces an older open window, as `pair` does in the helper.
     if (active && active.windowExpiresAt === undefined) return;
-    active = next; answered = false; write({ command: 'pair', invitation: next.template ?? '', ...(next.emoji ? { emoji: true } : {}) });
+    active = next; answered = false;
+    windows.set(next.id, { pairingHash: next.pairingHash, offerExpiresAt: next.offerExpiresAt });
+    for (const id of [...windows.keys()].slice(0, -8)) windows.delete(id);  // the last few windows are enough
+    write({ command: 'pair', invitation: next.template ?? '', window: next.id, ...(next.emoji ? { emoji: true } : {}) });
   }
   function sweep() {
     if (closed) return;

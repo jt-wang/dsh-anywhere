@@ -51,11 +51,12 @@ test('search: titles match on the phone at once (any word, any case); DSH\'s ful
   expect(searchChats(chats, '')).toEqual([])
 })
 
-test('the chat list has the person\'s chats and their forks, as Desktop\'s sidebar: no subagents, no blank chats', () => {
+test('the chat list has the person\'s chats and their forks, as Desktop\'s sidebar: no subagents, no side conversations, no blank chats', () => {
   const list = summaries({ items: [
     { sessionId: 'a', updatedAt: 2, projections: { values: { title: 'Mine' } } },
     { sessionId: 'f', updatedAt: 3, parentSessionId: 'a', projections: { values: { title: 'Mine' } } },
     { sessionId: 's', updatedAt: 4, parentSessionId: 'a', origin: 'subagent' },
+    { sessionId: 'd', updatedAt: 6, parentSessionId: 'a', origin: 'side', projections: { values: { title: 'Aside' } } },
     { sessionId: 'b', updatedAt: 5, blank: true },
   ] })
   expect(list.map((c) => c.sessionId)).toEqual(['f', 'a'])

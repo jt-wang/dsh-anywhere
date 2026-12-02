@@ -2,12 +2,12 @@ import { cleanup, locale, signal, Text, View } from 'nsh'
 import { Dsh } from './dsh.ts'
 import { language, S } from './strings.ts'
 import { desktopSettingsStrings } from './desktop-settings-strings.ts'
-import { voicePolicy } from './voice-strings.ts'
-import type { VoiceCatalog } from './voice.ts'
+import { voicePolicy, voiceStrings } from './voice-strings.ts'
+import { providerState, unavailableCode, type VoiceCatalog } from './voice.ts'
 
 export interface SpeechCatalog extends Omit<VoiceCatalog, 'providers'> {
   providers: { id: string; name: string; location: 'host-local' | 'cloud'; languages: string[]; downloadSources?: string[];
-    preparation: { phase: string; completedBytes?: number; totalBytes?: number; message?: string; steps?: { kind: string; status: string }[] } }[]
+    preparation: { phase: string; reason?: string; completedBytes?: number; totalBytes?: number; message?: string; steps?: { kind: string; status: string }[] } }[]
 }
 const labels: Record<string, string[]> = {
   en: ['Speech recognition', 'Recognition language', 'Download source', 'Automatic source', 'Use this local provider', 'Cancel preparation', 'Unavailable on this host'],
@@ -21,6 +21,17 @@ const labels: Record<string, string[]> = {
 }
 function copy() { const l = (language() === 'system' ? locale() : language()).replace(/_/g, '-'); return labels[l.startsWith('zh') ? /hant|tw|hk|mo/i.test(l) ? 'zh-Hant' : 'zh' : l.split('-')[0]] ?? labels.en }
 const words = () => desktopSettingsStrings(language() === 'system' ? locale() : language())
+/** Sign-in and any state this app does not know are said as they are, without Cancel: nothing is being prepared. */
+function phaseText(p: SpeechCatalog['providers'][number]['preparation']) {
+  const v = voiceStrings(language() === 'system' ? locale() : language())
+  switch (providerState(p)) {
+    case 'ready': return words().prepared
+    case 'download': return p.phase === 'failed' ? words().rejected : words().notConfigured
+    case 'preparing': return words().preparing
+    case 'signin': return v.signInPhase
+    case 'unavailable': return v.unavailablePhase.replace('{code}', unavailableCode(p))
+  }
+}
 
 /** Host owns model preparation beyond this component's lifetime. Closing only stops observation. */
 export function SpeechSettings(props: { client: () => Pick<Dsh, 'rpc' | 'stream'> }) {
@@ -54,14 +65,14 @@ export function SpeechSettings(props: { client: () => Pick<Dsh, 'rpc' | 'stream'
     <If when={unavailable()}><Text class="text-muted-foreground text-[13px]">{copy()[6]}</Text></If>
     <Each of={catalog()?.providers.filter(p => p.location === 'host-local') ?? []} key={p => p.id}>{p => <View class="gap-2 border-t border-border pt-3">
       <Text class="text-foreground text-[14px] font-medium">{p().name}</Text>
-      <Text testID={`speech-phase-${p().id}`} class="text-muted-foreground text-[13px]">{p().preparation.phase === 'ready' || p().preparation.phase === 'standby' ? words().prepared : p().preparation.phase === 'unprepared' || p().preparation.phase === 'cancelled' ? words().notConfigured : p().preparation.phase === 'failed' ? words().rejected : words().preparing}</Text>
+      <Text testID={`speech-phase-${p().id}`} class="text-muted-foreground text-[13px]">{phaseText(p().preparation)}</Text>
       <If when={p().preparation.completedBytes !== undefined}><Text class="text-muted-foreground text-[13px]">{`${((p().preparation.completedBytes ?? 0) / 1e6).toFixed(1)} / ${p().preparation.totalBytes === undefined ? '?' : ((p().preparation.totalBytes ?? 0) / 1e6).toFixed(1)} MB`}</Text></If>
       <If when={p().preparation.phase === 'failed' && p().preparation.message}><Text class="text-destructive text-[13px]">{p().preparation.message}</Text></If>
       {button(`speech-provider-${p().id}`, `${catalog()?.selection.providerId === p().id ? '✓ ' : ''}${copy()[4]}`, () => void run('speech/configure', { patch: { providerId: p().id, language: p().languages.includes(catalog()?.selection.language ?? '') ? catalog()!.selection.language : p().languages[0] } }, { providerId: p().id }))}
       <If when={catalog()?.selection.providerId === p().id}>
         <Text class="text-muted-foreground text-[13px]">{copy()[1]}</Text><View class="flex-row flex-wrap gap-2">{p().languages.map(l => button(`speech-language-${p().id}-${l}`, `${catalog()?.selection.language === l ? '✓ ' : ''}${l}`, () => void run('speech/configure', { patch: { language: l } }, { language: l })))}</View>
       </If>
-      <If when={['unprepared', 'cancelled', 'failed'].includes(p().preparation.phase)} else={['ready', 'standby'].includes(p().preparation.phase) ? null : button(`speech-cancel-${p().id}`, copy()[5], () => void run('speech/cancelPreparation', { providerId: p().id }), p().preparation.phase === 'cancelling')}>
+      <If when={providerState(p().preparation) === 'download'} else={providerState(p().preparation) !== 'preparing' ? null : button(`speech-cancel-${p().id}`, copy()[5], () => void run('speech/cancelPreparation', { providerId: p().id }), p().preparation.phase === 'cancelling')}>
         <Text class="text-muted-foreground text-[13px]">{copy()[2]}</Text><View class="gap-2">{button(`speech-source-${p().id}-auto`, `${source() === '' ? '✓ ' : ''}${copy()[3]}`, () => source.set(''))}{(p().downloadSources ?? []).map((s, i) => button(`speech-source-${p().id}-${i}`, `${source() === s ? '✓ ' : ''}${s}`, () => source.set(s)))}</View>
         {button(`speech-prepare-${p().id}`, words().prepare, () => void run('speech/prepare', { providerId: p().id, ...(source() && p().downloadSources?.includes(source()) ? { options: { downloadSource: source() } } : {}) }))}
       </If>

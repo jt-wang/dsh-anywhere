@@ -28,7 +28,7 @@ export type Row =
   | { kind: 'process'; id: string; steps: Step[]; entries: Entry[]; at: number }
   | { kind: 'command'; id: string; line: string; state: CommandState; text: string; at: number }
   /** A turn that ended in an error or was stopped: what Desktop shows under it (`failureCopy` words it). */
-  | { kind: 'failure'; id: string; code?: string; message: string; at: number }
+  | { kind: 'failure'; id: string; code?: string; message: string; at: number; promptId?: string }
 export type CommandState = 'running' | 'success' | 'error'
 /** What a turn did, in order, as DSH Desktop lists it when the turn is opened. */
 export type Entry = { kind: 'think'; id: string; text: string } | { kind: 'step'; id: string; step: Step }
@@ -41,7 +41,7 @@ type Item =
   | { type: 'notice' | 'assistant' | 'thought'; id: string; text: string; at: number; source?: 'retry'; rpcId?: string }
   | { type: 'step'; step: Step; turn?: number; endedAt?: number }
   | { type: 'command'; id: string; line: string; state: CommandState; text: string; at: number }
-  | { type: 'failure'; id: string; code?: string; message: string; at: number }
+  | ({ type: 'failure' } & Omit<Extract<Row, { kind: 'failure' }>, 'kind'>)
 interface Node { seq: number; items: Item[] }
 interface Attempt { id: string; turn: number; step: number; blocks: Map<number, string>; thinking: Map<number, string>; tools: Map<number, StreamedCall>; at: number }
 /** A tool call the model is still writing. Its detail comes from the first arguments, however long the rest (a file being written). */
@@ -132,6 +132,8 @@ export class Fold {
   running = false
   /** The step the running turn is on: what DSH sends in step 1 started the turn. */
   private step = 0
+  // First-step trigger only. null means its content cannot be reproduced as a plain text prompt.
+  private starter: string | null | undefined
   /** The model the next turn uses (the session's modelSelection projection: next, else last used). */
   model: Selection | undefined
   /** The agent's to-dos, as it last wrote them; none once a turn ends without touching them (the list is left behind). */
@@ -162,7 +164,7 @@ export class Fold {
   }
 
   private snapshot(f: Record<string, any>): void {
-    this.nodes = []; this.attempt = undefined; this.running = false; this.step = 0; this.details.clear()
+    this.nodes = []; this.attempt = undefined; this.running = false; this.step = 0; this.starter = undefined; this.details.clear()
     const values = obj(obj(f.projections)?.values)
     const title = values?.title ?? obj(f.header)?.title
     const ms = obj(values?.modelSelection)
@@ -193,12 +195,13 @@ export class Fold {
     if (!e || typeof e.type !== 'string' || typeof e.seq !== 'number') return
     const data = obj(e.data), at = typeof e.time === 'number' ? e.time : 0
     switch (e.type) {
-      case 'turn/start': this.running = true; this.step = 0; this.todosTouched = false; return
+      case 'turn/start': this.running = true; this.step = 0; this.starter = undefined; this.todosTouched = false; return
       case 'step/start': if (typeof data?.step === 'number') this.step = data.step; return
       case 'turn/end': {
         this.running = false; this.attempt = undefined; this.settle(() => true, 'failed', at); if (!this.todosTouched) this.todosLeft = true
         const failure = failureOf(obj(data?.reason))
-        if (failure) this.nodes.push({ seq: e.seq, items: [{ type: 'failure', id: `failure:${e.seq}`, ...failure, at }] })
+        if (failure) this.nodes.push({ seq: e.seq, items: [{ type: 'failure', id: `failure:${e.seq}`, ...failure, ...(this.starter ? { promptId: this.starter } : {}), at }] })
+        this.starter = undefined
         return
       }
       case 'todo/write': this.list = todosOf(data?.todos); this.todosLeft = false; this.todosTouched = true; return
@@ -239,6 +242,9 @@ export class Fold {
     if (type === 'user/message' && typeof data?.id === 'string') {
       const source = obj(data.source), shown = presentUserText(textOf(data.content), source?.kind)
       const attachments = attachmentsOf(data.content)
+      if (this.running && this.step <= 1 && this.starter === undefined && shown.kind !== 'context') {
+        this.starter = source?.kind === 'user' && data.content?.length === 1 && data.content[0]?.type === 'text' && shown.text.trim() ? data.id : null
+      }
       // Official empty retries are compact receipts, not new human input or a generic event trigger.
       if (source?.kind === 'retry' && Array.isArray(data.content) && data.content.length === 0) return [{ type: 'notice', id: data.id, text: '', source: 'retry', at, ...(typeof source.rpcId === 'string' ? { rpcId: source.rpcId } : {}) }]
       // DSH appends what started a turn in its first step: that is the turn's trigger. What it adds later is context.
@@ -331,7 +337,7 @@ export class Fold {
       if (it.type === 'step') { const g = groupFor(it.step.callId, it.step.at); g.steps.push(it.step); g.entries.push({ kind: 'step', id: `step:${it.step.callId}`, step: it.step }) }
       else if (it.type === 'thought') groupFor(it.id, it.at).entries.push({ kind: 'think', id: it.id, text: it.text })
       else if (it.type === 'command') { group = undefined; out.push({ kind: 'command', id: it.id, line: it.line, state: it.state, text: it.text, at: it.at }) }
-      else if (it.type === 'failure') { group = undefined; out.push({ kind: 'failure', id: it.id, ...(it.code === undefined ? {} : { code: it.code }), message: it.message, at: it.at }) }
+      else if (it.type === 'failure') { group = undefined; const { type, ...row } = it; out.push({ kind: type, ...row }) }
       else { group = undefined; out.push(it.type === 'assistant' ? { kind: 'assistant', id: this.keys.get(it.id) ?? it.id, text: it.text, at: it.at, streaming: false } : it.type === 'user' ? { kind: 'user', id: it.id, text: it.text, attachments: it.attachments, at: it.at, ...(it.rpcId ? { rpcId: it.rpcId } : {}) } : { kind: it.type, id: it.id, text: it.text, at: it.at, ...(it.source === 'retry' ? { source: 'retry' as const, ...(it.rpcId ? { rpcId: it.rpcId } : {}) } : {}) }) }
     }
     const live = this.attempt ? [...this.attempt.blocks.entries()].sort((x, y) => x[0] - y[0]).map(([, t]) => t).join('') : ''
@@ -360,12 +366,14 @@ export function turnEnds(rows: readonly Row[], running: boolean): Set<string> {
  * and the code, except for an interruption. */
 export function failureCopy(row: Extract<Row, { kind: 'failure' }>, tag?: string): { title: string; message: string; code?: string } {
   const t = tag === undefined ? S : stringsFor(tag), code = row.code
-  const title = code === 'ACCOUNT_SIGNED_OUT' || code === 'INTERRUPTED' || code === 'STOPPED' ? t.taskStopped : t.turnError
+  const title = code === 'STOPPED' ? t.stopped : code === 'ACCOUNT_SIGNED_OUT' || code === 'INTERRUPTED' ? t.taskStopped : t.turnError
   const message = code === 'ACCOUNT_SIGNED_OUT' ? t.failure.accountSignedOut : code === 'INTERRUPTED' ? t.failure.interrupted
     : code === 'ACCOUNT_SIGN_IN_REQUIRED' ? t.failure.accountSignInRequired : code === 'QUOTA' || code === 'ACCOUNT_QUOTA' ? t.failure.quota
     : code === 'AUTH' ? t.failure.auth : row.message
   return { title, message, ...(code !== undefined && code !== 'INTERRUPTED' && code !== 'STOPPED' ? { code } : {}) }
 }
+
+export const continuableCode = (code?: string) => ['RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'EMPTY_RESPONSE', 'STREAM_CLOSED'].includes(code ?? '')
 
 /** What ended a turn, when Desktop shows it as a failure (dsh-client-ui-chat turn-error `endFailure` + `displayFailure`):
  * a recorded error, a stop on signing out of DeepSeek, or a turn closed because the DSH process exited. */

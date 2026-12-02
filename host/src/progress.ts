@@ -228,7 +228,8 @@ export async function createProgress(options: { dir: string; sources: ProgressSo
   const chains = new Map<string, Promise<void>>();
   /** Chats whose history is being read: live events wait in order behind it. */
   const loading = new Map<string, { buffer: Event[]; done: Promise<void> }>();
-  /** Subagent sessions seen this run (refused reads, subagent list rows): never recorded or read. */
+  /** Subagent sessions and side conversations seen this run (refused reads, subagent and side list rows): never
+   * recorded or read; Desktop's sidebar leaves both out. */
   const subagents = new Set<string>();
   /** Chats heard after the record limit was reached: listed from their facts, never loaded again this run. */
   const unrecorded = new Set<string>();
@@ -436,11 +437,12 @@ export async function createProgress(options: { dir: string; sources: ProgressSo
         // a chat this plugin has seen run a turn is not blank, whatever the row says.
         const all = await sources.sessions(signal);
         closed();
-        // A record for a subagent row (its history read failed some other way, or an older plugin kept it) goes.
+        // A record for a subagent or side-conversation row (heard before a list named it, its history read failed some
+        // other way, or an older plugin kept it) goes.
         let dropped = false;
-        for (const row of all) if (row.origin === 'subagent' && typeof row.sessionId === 'string') { subagents.add(row.sessionId); if (store.chats[row.sessionId]) { delete store.chats[row.sessionId]; dropped = true; } }
+        for (const row of all) if ((row.origin === 'subagent' || row.origin === 'side') && typeof row.sessionId === 'string') { subagents.add(row.sessionId); if (store.chats[row.sessionId]) { delete store.chats[row.sessionId]; dropped = true; } }
         if (dropped) save();
-        const rows = all.filter(row => row.origin !== 'subagent' && typeof row.sessionId === 'string' && (!row.blank || (store.chats[row.sessionId]?.turn ?? 0) > 0));
+        const rows = all.filter(row => row.origin !== 'subagent' && row.origin !== 'side' && typeof row.sessionId === 'string' && (!row.blank || (store.chats[row.sessionId]?.turn ?? 0) > 0));
         const workspaces = await (sources.workspaces?.(signal) ?? Promise.resolve([])).catch(() => []);
         // First reads of chats with no record are the plugin's (later lists and the chat's events use them): a list stops
         // waiting for them, they go on until their read time limit. Facts are read alongside.

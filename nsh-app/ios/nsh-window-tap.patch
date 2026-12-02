@@ -89,3 +89,122 @@ index 8474b86..ace29bd 100644
  - **iOS, a hardware keyboard's keys** reach the first responder as presses (`pressesBegan:withEvent:`) before
    UIKit's text system acts on them: a text input that does not call `super` for a press neither moves its caret,
    inserts a line break nor types it, and must not call `super` for that key's release either. A held key's press
+diff --git a/crates/nsh-platform-ios/src/native_view.rs b/crates/nsh-platform-ios/src/native_view.rs
+index 65b134f..e92cbfd 100644
+--- a/crates/nsh-platform-ios/src/native_view.rs
++++ b/crates/nsh-platform-ios/src/native_view.rs
+@@ -207,6 +207,10 @@ impl NshView {
+         None
+     }
+
++    pub(crate) fn has_hit_slop(&self) -> bool {
++        self.ivars().props.borrow().hit_slop != Default::default()
++    }
++
+     fn inside(&self, point: CGPoint, event: Option<&UIEvent>) -> bool {
+         let slop = self.ivars().props.borrow().hit_slop.map(|v| v.0);
+         if slop == Default::default() {
+diff --git a/crates/nsh-platform-ios/src/navigation.rs b/crates/nsh-platform-ios/src/navigation.rs
+index 9de8bc9..082b9e7 100644
+--- a/crates/nsh-platform-ios/src/navigation.rs
++++ b/crates/nsh-platform-ios/src/navigation.rs
+@@ -29,12 +29,12 @@ use objc2::{
+     runtime::{AnyClass, AnyObject, ProtocolObject},
+     sel,
+ };
+-use objc2_core_foundation::{CGFloat, CGSize};
++use objc2_core_foundation::{CGFloat, CGPoint, CGSize};
+ use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString};
+ use objc2_quartz_core::{CAMediaTiming, CATransition};
+ use objc2_ui_kit::{
+     NSForegroundColorAttributeName, UIAdaptivePresentationControllerDelegate, UIBarButtonItem,
+-    UIBarButtonSystemItem, UIBehavioralStyle, UIColor, UIEdgeInsets, UIGestureRecognizer,
++    UIBarButtonSystemItem, UIBehavioralStyle, UIColor, UIEdgeInsets, UIEvent, UIGestureRecognizer,
+     UIGestureRecognizerDelegate, UIInterfaceOrientationMask, UIModalPresentationStyle,
+     UIModalTransitionStyle, UINavigationBar, UINavigationBarAppearance, UINavigationController,
+     UINavigationControllerDelegate, UINavigationItem, UINavigationItemLargeTitleDisplayMode,
+@@ -574,6 +574,72 @@ define_class!(
+     }
+ );
+
++define_class!(
++    #[unsafe(super(UINavigationBar, UIView, UIResponder, NSObject))]
++    #[thread_kind = MainThreadOnly]
++    struct HeaderBar;
++
++    impl HeaderBar {
++        #[unsafe(method_id(hitTest:withEvent:))]
++        fn hit_test(&self, point: CGPoint, event: Option<&UIEvent>) -> Option<Retained<UIView>> {
++            self.hit(point, event)
++        }
++    }
++);
++
++impl HeaderBar {
++    fn hit(&self, point: CGPoint, event: Option<&UIEvent>) -> Option<Retained<UIView>> {
++        // Preserve system buttons, overlays and ordinary hits. Only a tap on the
++        // bar's backdrop can fall through to a custom item's declared hit slop.
++        let hit: Option<Retained<UIView>> =
++            unsafe { msg_send![super(self), hitTest: point, withEvent: event] };
++        let hit = hit?;
++        if let Some(item) = self.topItem() {
++            for button in [item.rightBarButtonItem(), item.leftBarButtonItem()]
++                .into_iter()
++                .flatten()
++            {
++                let Some(slot) = button.customView() else {
++                    continue;
++                };
++                if !slot.isDescendantOfView(&hit) {
++                    continue;
++                }
++                let p = self.convertPoint_toView(point, Some(&slot));
++                let b = slot.bounds();
++                if b.size.width < 1.0 || b.size.height < 1.0 {
++                    continue;
++                }
++                // UIKit clips the custom item to 36 pt. Ask it which enabled
++                // view borders the tap, then test the ORIGINAL point on that
++                // branch: never deliver a press just because it was nearest.
++                let nearest = CGPoint::new(
++                    p.x.clamp(b.min().x + 0.5, b.max().x - 0.5),
++                    p.y.clamp(b.min().y + 0.5, b.max().y - 0.5),
++                );
++                let mut next = slot.hitTest_withEvent(nearest, event);
++                while let Some(view) = next {
++                    if view == slot {
++                        break;
++                    }
++                    if view
++                        .downcast_ref::<NshView>()
++                        .is_some_and(|v| v.has_hit_slop())
++                        && view.pointInside_withEvent(
++                            self.convertPoint_toView(point, Some(&view)),
++                            event,
++                        )
++                    {
++                        return Some(view);
++                    }
++                    next = view.superview();
++                }
++            }
++        }
++        Some(hit)
++    }
++}
++
+ impl NavController {
+     fn new(mtm: MainThreadMarker, stack: NodeId, mounter: SharedMounter) -> Retained<Self> {
+         let this = Self::alloc(mtm).set_ivars(NavIvars {
+@@ -581,9 +647,9 @@ impl NavController {
+             mounter,
+             applying: Cell::new(false),
+         });
+-        // SAFETY: UIViewController's designated initializer.
++        // SAFETY: UINavigationController's designated initializer with a navigation bar subclass.
+         unsafe {
+-            msg_send![super(this), initWithNibName: Option::<&NSString>::None, bundle: Option::<&NSObject>::None]
++            msg_send![super(this), initWithNavigationBarClass: HeaderBar::class(), toolbarClass: Option::<&AnyClass>::None]
+         }
+     }
+ }

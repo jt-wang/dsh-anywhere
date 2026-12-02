@@ -6,7 +6,7 @@ import { C } from './continuation-strings.ts'
 export function ContinuationView(props: { state: () => State; blocked: () => 'offline' | 'draft' | undefined; send: () => void; refresh: () => void }) {
   const status = () => props.state().status
   const action = () => status() === 'ready' || status() === 'unconfirmed'
-  const refreshable = () => ['unknown', 'unavailable', 'unsupported'].includes(status())
+  const refreshable = () => status() === 'unknown'
   return <View testID="continuation" class="gap-2 pt-3">
     <If when={props.blocked() || status() !== 'ready'}><Text testID="continuation-status" class="text-muted-foreground text-[13px] leading-5">{props.blocked() ? C[props.blocked()!] : C[status()]}</Text></If>
     <If when={!props.blocked() && (action() || refreshable())}>

@@ -142,6 +142,7 @@ test('the child composer and stop control use the selected protocol; an interrup
   await app.host.send('fixture.version', { version: '0.2.2-rc.1' })
   await app.press('id:stop')
   await app.waitUntil(() => app.texts().includes('subagents/interruptByParent'))
+  expect(app.texts()).toContain('3') // one prompt and two interrupts
   expect(app.shows('id:stop')).toBe(true)
   await app.host.send('fixture.version', { version: 'custom' })
   await app.press('id:stop')

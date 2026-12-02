@@ -15,7 +15,7 @@ const settingsDomains = ['dsh-agent-default-model', 'dsh-permission-presets', 'd
 const monitored = ['dsh-api-session-controller', 'dsh-commands', 'dsh-llm', 'dsh-session', 'dsh-subagent', 'dsh-agent-team', 'dsh-experimental-agent-team', 'dsh-user-questions', 'dsh-user-approval', 'dsh-schedule', 'dsh-tools', 'dsh-tool-ask-user', ...settingsPackages, ...settingsDomains];
 const teamPackages = ['dsh-agent-team', 'dsh-experimental-agent-team'];
 const exactVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
-const alphaReviewPair = { baseline: '0.2.2-rc.5', candidate: '0.2.3-alpha.2' };
+const alphaReviewPair = { baseline: '0.2.3-alpha.2', candidate: '0.2.3-alpha.3' };
 const keyOf = node => node.name && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) ? node.name.text : undefined;
 function property(node, key) {
   assert.ok(node && ts.isObjectLiteralExpression(node), `Expected literal descriptor object for ${key}`);

@@ -169,3 +169,68 @@ test('a take that ends after 30 seconds still reaches the draft through the nati
   await app.waitFor('text:Existing draft Synthetic transcript')
   expect(app.shows('id:voice-error')).toBe(false)
 }, 45_000)
+
+test('a computer that needs a DeepSeek sign-in: the microphone dims, a tap says where to sign in, and the sheet turns into Record once signed in', async () => {
+  const app = await start({ phase: 'unavailable', reason: 'sign-in-required' })
+  await app.press('id:voice-start'); await app.waitFor('id:voice-sheet-signin')
+  expect(shows(app, 'Sign in on your computer')).toBe(true)
+  expect(shows(app, 'open Settings → Account and sign in to DeepSeek')).toBe(true)
+  expect(shows(app, 'Preparing speech recognition')).toBe(false)
+  expect(app.shows('id:voice-sheet-download')).toBe(false)
+  expect(called(app)).toEqual([])
+  await app.press('id:voice-sheet-later')
+  // Dimmed, and a screen reader hears why; a tap still explains.
+  expect(app.count('label:Record voice, Sign in on your computer')).toBe(1)
+  await app.press('id:voice-start'); await app.waitFor('id:voice-sheet-signin')
+  await app.host.send('fixture.set', { phase: 'ready', reason: undefined }); await app.host.send('fixture.follow', {})
+  await app.waitFor('id:voice-sheet-ready')
+  expect(app.count('label:Record voice')).toBe(1)
+})
+
+test('Check again after a sign-in reads the computer only: once it is ready the sheet offers Record, and only that tap records', async () => {
+  const app = await start({ phase: 'unavailable', reason: 'sign-in-required' })
+  await app.press('id:voice-start'); await app.waitFor('id:voice-sheet-signin')
+  // Signed in on the computer; its speech/follow item has not arrived yet.
+  await app.host.send('fixture.set', { phase: 'ready', reason: undefined })
+  await app.press('id:voice-sheet-check'); await app.waitFor('id:voice-sheet-ready')
+  expect(app.shows('id:voice-timer')).toBe(false)
+  expect(called(app)).toEqual([])
+  expect(app.count('label:Record voice')).toBe(1)
+  await app.press('id:voice-sheet-record'); await app.waitFor('id:voice-timer')
+  expect(called(app)).toEqual(['voice.permission', 'voice.record'])
+})
+
+test('a Check again reply that arrives after a newer speech/follow item does not dim the microphone again', async () => {
+  const app = await start({ phase: 'unavailable', reason: 'sign-in-required' })
+  await app.press('id:voice-start'); await app.waitFor('id:voice-sheet-signin')
+  await app.host.send('fixture.set', { catalog: 'hold' })
+  await app.press('id:voice-sheet-check')            // answered later, still signed out
+  await app.host.send('fixture.set', { phase: 'ready', reason: undefined, catalog: undefined })
+  await app.host.send('fixture.follow', {}); await app.waitFor('id:voice-sheet-ready')
+  await app.host.send('fixture.release', {}); await app.wait(300)
+  expect(app.shows('id:voice-sheet-ready')).toBe(true)
+  await app.press('id:voice-sheet-later')
+  expect(app.count('label:Record voice, Sign in on your computer')).toBe(0)
+  expect(app.count('label:Record voice')).toBe(1)
+})
+
+test('after Not now, a computer that has signed in records on the next tap, and the microphone stops reading as signed out', async () => {
+  const app = await start({ phase: 'unavailable', reason: 'sign-in-required' })
+  await app.press('id:voice-start'); await app.waitFor('id:voice-sheet-signin')
+  await app.press('id:voice-sheet-later')
+  expect(app.count('label:Record voice, Sign in on your computer')).toBe(1)
+  await app.host.send('fixture.set', { phase: 'ready', reason: undefined })
+  await app.press('id:voice-start'); await app.waitFor('id:voice-timer')
+  await app.press('id:voice-stop'); await app.waitFor('id:voice-start')
+  expect(app.texts().includes('Existing draft Synthetic transcript')).toBe(true)
+  expect(app.count('label:Record voice, Sign in on your computer')).toBe(0)
+  expect(app.count('label:Record voice')).toBe(1)
+})
+
+test('a state this app does not know reads as unavailable with its code, not as preparing', async () => {
+  const app = await start({ phase: 'paused-by-host' })
+  await app.press('id:voice-start'); await app.waitFor('id:voice-sheet-unavailable')
+  expect(shows(app, 'reason: paused-by-host')).toBe(true)
+  expect(shows(app, 'Preparing speech recognition')).toBe(false)
+  expect(called(app)).toEqual([])
+})

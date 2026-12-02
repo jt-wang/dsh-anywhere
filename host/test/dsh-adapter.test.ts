@@ -120,7 +120,8 @@ test('fast point reads hide missing upstream sessions and subagents without cata
 
 test('child count changes on normal list and watch refresh while an idle main remains idle', { timeout: 5000 }, async t => {
   const h = await harness(t); let count = 1;
-  h.rows([h.row, { ...h.row, sessionId: 'hidden-child', origin: 'subagent', parentSessionId: 'session-fixture', running: true }]);
+  h.rows([h.row, { ...h.row, sessionId: 'hidden-child', origin: 'subagent', parentSessionId: 'session-fixture', running: true },
+    { ...h.row, sessionId: 'hidden-side', origin: 'side', parentSessionId: 'session-fixture' }]);
   const adapter = await createDshAdapter({ dshVersion: '0.2.0-rc.2', sessionController: h.controller, workspaces: [{ id: 'alpha', name: 'Alpha', path: h.alpha }],
     sessionStatus: () => ({ running: false, updatedAt: h.row.updatedAt }), runningSubagentCounts: () => new Map([['session-fixture', count]]), pollIntervalMs: 10, throttleMs: 1,
   });

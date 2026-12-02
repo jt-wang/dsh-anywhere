@@ -13,7 +13,8 @@ dsh plugin --profile desktop add @jt-wang/dsh-anywhere
 ```
 
 npm 包名是 `@jt-wang/dsh-anywhere`，一定要带 `@jt-wang/` 前缀：npm 上不带前缀的 `dsh-anywhere` 是另一位作者的插件。
-PATH 里没有 `dsh` 时，用 App 自带的
+要用 DSH Desktop 自带的 `dsh`。PATH 里没有 `dsh`，或者那个 `dsh` 是从 npm 装的（`@deepseek-ai/dsh`，它会拒绝
+`desktop` profile，提示 "managed exclusively by the Electron application"）时，改用 App 自带的
 `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"`。安装时 DSH 会检查版本：支持
 `0.2.0-rc.2`、0.2.1 的所有正式版与预发布版，以及 0.2.2 的候选版（rc）与正式版。
 

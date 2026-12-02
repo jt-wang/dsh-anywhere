@@ -1,5 +1,5 @@
 // Synthetic follow frames exercise the real chat/List; no installed DSH or user content.
-import { host, mount, Text, View } from 'nsh'
+import { mount, signal, Text, View } from 'nsh'
 import { ChatScreen } from '../../chat.tsx'
 import { settings } from '../../state.ts'
 
@@ -17,7 +17,10 @@ function snapshot() {
     user('older', 'Earlier question'), assistant('older-answer', 'text', Array.from({ length: 25 }, (_, i) => `Earlier answer ${i}.`).join('\n\n')),
     user('question', 'Current question'), event('turn/start', { turn: 1 }),
     assistant('a1', 'reasoning', Array.from({ length: grown ? 65 : 55 }, (_, i) => `First thought paragraph ${i}.`).join('\n\n')),
+    event('tool/call', { turn: 1, callId: 'files', name: 'bash', arguments: JSON.stringify({ command: 'ls', description: 'List files' }) }),
+    event('tool/result', { message: { toolCallId: 'files', isError: false } }),
     assistant('a2', 'reasoning', 'Second independent thought.'),
+    ...(grown ? [assistant('a3', 'reasoning', 'Third streamed thought.')] : []),
     assistant('answer', 'text', Array.from({ length: 25 }, (_, i) => `Answer paragraph ${i}.`).join('\n\n')),
   ] }
 }
@@ -35,12 +38,13 @@ class FakeSocket {
 }
 ;(globalThis as any).WebSocket = FakeSocket
 const grow = () => { grown = true; for (const socket of sockets) socket.push() }
-host.on('fixture.grow', grow)
 function App() {
+  const mounted = signal(true)
   settings.set({ origin, key: 'synthetic' })
   return <View class="flex-1 bg-background pt-[env(safe-area-inset-top)]">
     <View class="px-4 py-2 flex-row items-center justify-between"><Text class="text-foreground text-[17px]">Thinking controls</Text><View role="button" testID="grow" onPress={grow} class="p-2"><Text class="text-primary">Append reasoning</Text></View></View>
-    <ChatScreen sessionId="s1" at="question" onTitle={() => {}} />
+    <View role="button" testID="mount-chat" onPress={() => mounted.set(!mounted())}><Text>Toggle chat</Text></View>
+    <If when={mounted()}><ChatScreen sessionId="s1" at="question" onTitle={() => {}} /></If>
   </View>
 }
 mount(App)

@@ -34,6 +34,7 @@ const (
 	persistTimeout = 10 * time.Second
 	nameLimit      = 64
 	maxAllowed     = 256
+	maxWindow      = 64 // bytes of a pair request's window name
 	maxRelays      = 4
 	tokenLimit     = 4096
 )
@@ -63,6 +64,9 @@ type command struct {
 	OK             bool     `json:"ok"`
 	AllowedClients []string `json:"allowedClients"`
 	Invitation     string   `json:"invitation"`
+	// Window names a pair request; its paired event carries the same name, so the host can tell a phone
+	// that paired through a window already replaced from one that paired through the open window.
+	Window string `json:"window"`
 	// Emoji opens a v2 window: the phone and the computer show the same four emoji and the computer's
 	// user answers with confirm. Without it the window is v1 (same-Wi-Fi pairing, which checks a code).
 	Emoji   bool `json:"emoji"`
@@ -256,8 +260,12 @@ func Run(in io.Reader, out io.Writer, opt Option) error {
 					}
 				}
 			case "pair":
-				invitation, emoji := cmd.Invitation, cmd.Emoji
-				launch(func() error { return r.beginPairing(invitation, emoji) })
+				if len(cmd.Window) > maxWindow {
+					_ = r.emit(map[string]any{"event": "error", "code": errRequest})
+					continue
+				}
+				invitation, emoji, window := cmd.Invitation, cmd.Emoji, cmd.Window
+				launch(func() error { return r.beginPairing(invitation, emoji, window) })
 			case "confirm":
 				// Answered here, not as a task: the window's question blocks a task-free goroutine.
 				r.pairingMu.Lock()
@@ -416,7 +424,7 @@ func (r *runtime) closePairing() {
 // main node's address, known before the first phone since the region is fixed at start) and
 // $PHONE_KEY filled in. An emoji window hands out only the v2 invite and asks the host (pairRequest)
 // before any phone pairs; a v1 window hands out the v1 invite for same-Wi-Fi pairing.
-func (r *runtime) beginPairing(invitation string, emoji bool) error {
+func (r *runtime) beginPairing(invitation string, emoji bool, window string) error {
 	r.closePairing()
 	h := r.h
 	address := r.address
@@ -449,7 +457,8 @@ func (r *runtime) beginPairing(invitation string, emoji bool) error {
 		r.pairingMu.Unlock()
 		switch {
 		case err == nil:
-			_ = r.emit(map[string]any{"event": "paired", "address": h.Address(), "client": phone.Key})
+			// Also from a window a newer one replaced: the phone is allowlisted either way, and window says which.
+			_ = r.emit(map[string]any{"event": "paired", "address": h.Address(), "client": phone.Key, "window": window})
 		case current && r.ctx.Err() == nil:
 			// Expired, refused on the computer, or the phone left an emoji check: the code is spent.
 			_ = r.emit(map[string]any{"event": "pairingClosed"})

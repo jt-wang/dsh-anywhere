@@ -54,6 +54,8 @@ export function followDetails(sessionId: string, a: ChatActivity) {
   return pollForeground(load)
 }
 
+export const activityButtonShown = (a: ChatActivity) => shows(read(a)) && !pinned()
+
 export function ActivityButton(props: { activity: ChatActivity }) {
   const a = props.activity
   const active = () => activeOf(read(a)).total
@@ -61,7 +63,7 @@ export function ActivityButton(props: { activity: ChatActivity }) {
   const todos = () => ({ done: todoParts(a.todos()).done.length, total: a.todos().length })
   const label = () => [todos().total ? S.todosDone(todos().done, todos().total) : '', S.activityActive(active()), percent() !== undefined ? S.contextUsed(percent()!) : ''].filter(Boolean).join(S.factSep)
   return (
-    <If when={shows(read(a)) && !pinned()}>
+    <If when={activityButtonShown(a)}>
       <View role="button" testID="activity" accessibilityLabel={`${S.activity}: ${label()}`} accessibilityState={{ expanded: a.open() }} hitSlop={6}
         onPress={() => { if (Date.now() - a.closedAt.at > 300) { haptic('tick'); a.open.set(!a.open()) } }}
         class={`h-[32px] px-[10px] mr-[2px] flex-row items-center gap-[6px] rounded-full border border-border active:bg-secondary ${a.open() ? 'bg-secondary' : ''}`}>

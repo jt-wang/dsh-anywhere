@@ -56,7 +56,10 @@ iOS needs Xcode and xcodegen. The runtime fix in `ios/nsh-window-tap.patch` is b
 before building the app. It gives a handled header press priority over system taps on both `UIWindow` and
 `UINavigationBar`. On iPhone 17 Pro Max / iOS 27.2, the system tap is on the navigation bar: the old window-only
 patch let buttons highlight but swallowed the press before its JS callback. The same arbitration also prevents
-an unwanted scroll-to-top; the app's JS callbacks do not need remapping. Local `ios/build.sh` runs prepare the patched SDK before
+an unwanted scroll-to-top. On iOS 26 and 27 UIKit fits a custom bar item into a 36 pt band. When UIKit hits the
+bar background instead of the item, the patched bar checks the bordering control's `hitSlop` at the actual touch
+position. The control receives the ordinary press; its JS callback and the bar's visual layout do not change.
+Local `ios/build.sh` runs prepare the patched SDK before
 copying it. CI prepares it without signing credentials, then supplies `DSH_NSH_RECEIPT`; the app build verifies
 the run identity, revision, patch and framework file hashes instead of compiling again. Missing or mismatched
 receipts stop the build. Cargo's compilation cache is retained.

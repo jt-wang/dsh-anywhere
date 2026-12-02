@@ -238,6 +238,7 @@ test('projects are the chats’ working folders, in DSH’s workspace order and 
   dsh.chat('w2', '/work/web-app', 'Saved cards UI'); dsh.turn('w2', 'go', { reply: 'ok' });
   dsh.chat('x1', '/work/scratch', 'Try a thing'); dsh.turn('x1', 'go', { reply: 'ok' });
   dsh.chat('sub', '/work/web-app', 'Explore the repo', { origin: 'subagent' }); dsh.turn('sub', 'go', { reply: 'ok' });
+  dsh.chat('aside', '/work/web-app', 'Quick question', { origin: 'side' }); dsh.turn('aside', 'go', { reply: 'ok' });
   dsh.chat('blank', '/work/web-app', 'New chat', { blank: true });
   const view = await progress.list(signal());
   assert.deepEqual(view.projects.map(p => [p.title, p.workspaceId, p.chats, p.jobs.map(j => j.sessionId).sort()]), [
@@ -410,6 +411,37 @@ test('a subagent whose first history read is still out when the list marks it ge
   dsh.emit('mate', 'turn/start', { turn: 1 });   // its first event: the history read starts and waits
   await progress.list(signal());                  // the list sees the subagent row; no record to drop yet
   release(); await progress.idle();               // the read comes back (not refused: it could have timed out instead)
+  assert.deepEqual(recorded(dsh), ['lead']);
+});
+
+test('a side conversation is left out as a subagent is: once a list names it, its record goes and its events read, record and judge nothing', async t => {
+  const dsh = fakeDsh(t); const progress = await dsh.start();
+  await progress.configure({ judge: true, language: 'en' });
+  dsh.chat('lead', '/work/acme-api', 'Billing v2'); dsh.turn('lead', 'Plan billing v2', { reply: 'Planned.' });
+  dsh.chat('aside', '/work/acme-api', 'Quick question', { origin: 'side' });
+  dsh.turn('aside', 'Why is the build slow?', { reply: 'Cache misses.' }); // heard before any list: it gets a record
+  await progress.idle();
+  assert.deepEqual(recorded(dsh), ['aside', 'lead'].sort());
+  await progress.list(signal());
+  const reads = dsh.reads.get('aside') ?? 0, judged = dsh.calls.length;
+  dsh.answer(async () => '{"job":"new","title":"Speed up tests","sure":true}');
+  dsh.turn('aside', 'Unrelated: the tests are slow too', { reply: 'Also cache.' }); await progress.idle();
+  dsh.turn('aside', 'Fix both', { reply: 'Done.' }); await progress.idle();
+  const view = await progress.list(signal());
+  assert.equal(jobsOf(view, 'aside').length, 0);
+  assert.equal(dsh.reads.get('aside') ?? 0, reads, 'no history read once the list named it');
+  assert.equal(dsh.calls.length, judged, 'none of its messages judged');
+  assert.deepEqual(recorded(dsh), ['lead']);
+});
+
+test('a side conversation whose first history read is still out when the list names it gets no record when the read comes back', async t => {
+  const dsh = fakeDsh(t); const progress = await dsh.start();
+  dsh.chat('lead', '/work/acme-api', 'Billing v2'); dsh.turn('lead', 'Plan billing v2', { reply: 'Planned.' });
+  dsh.chat('aside', '/work/acme-api', 'Quick question', { origin: 'side' });
+  let release!: () => void; dsh.held.set('aside', new Promise<void>(resolve => { release = resolve; }));
+  dsh.emit('aside', 'turn/start', { turn: 1 });
+  await progress.list(signal());
+  release(); await progress.idle();
   assert.deepEqual(recorded(dsh), ['lead']);
 });
 

@@ -245,6 +245,8 @@ test('CLI pairing round trip: an emoji window, bootstrap v2 renders, the compute
   const paired = state.consumePairing(invitation.pairingToken, 'Synthetic phone');
   assert.deepEqual(state.tailcatClientCounts(), { linked: 1, pending: 0 });
   assert.equal(state.nextTailcatPairingRequest(), undefined, 'the CLI deleted the request row and its invite');
+  // The helper persists the key before it sends paired; revoke only once the connector has handled paired too.
+  await waitFor(() => connector.status().address === 'tcfake-normal-address');
   // Revocation removes reachability on the next sweep.
   state.revokeDevice(paired.deviceId); connector.sweep();
   await waitFor(() => readLog(log).some(row => row.received?.command === 'setAllowed' && row.received.allowedClients.length === 0));
@@ -267,6 +269,236 @@ test('revoking the old device record leaves a fresh pairing of the same phone re
   assert.deepEqual(state.tailcatAllowedClients(), [OTHER]);
   assert.equal(state.authenticate(old.deviceToken), undefined);
   assert.equal(state.authenticate(fresh.deviceToken)?.deviceId, fresh.deviceId);
+});
+
+test('a revoked phone key stays revoked when its offer\'s persist or paired arrives late, also from another connection; only a paired event through a new offer brings it back', async t => {
+  const { config } = await tailcatSetup(t);
+  const host = new HostState(config.statePath); t.after(() => host.close());
+  const cli = new HostState(config.statePath); t.after(() => cli.close());  // the CLI's own connection revokes
+  const grants = { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] };
+  const offer = (state: HostState) => { const o = state.createPairing(grants); return { token: o.pairingToken, pairing: { pairingHash: hashSecret(o.pairingToken), offerExpiresAt: o.expiresAt } }; };
+  const a = offer(host);
+  host.persistTailcat(null, [PHONE], a.pairing);
+  const device = host.consumePairing(a.token, 'Synthetic phone');
+  assert.equal(cli.revokeDevice(device.deviceId), true);
+  assert.deepEqual(host.tailcatAllowedClients(), []);
+  // The helper's paired event and a persist that still lists the key were on their way while the device was revoked.
+  host.recordTailcatPaired(PHONE, a.pairing);
+  host.persistTailcat(null, [PHONE], a.pairing);
+  host.recordTailcatPaired(PHONE, undefined);
+  assert.deepEqual(host.tailcatAllowedClients(), [], 'a late event of the revoked offer does not let the key back in');
+  // Another phone pairs through a new offer: the helper's snapshot, labelled with that offer, still lists the revoked
+  // key. Being in the snapshot is no evidence that it paired again.
+  const b = offer(cli);
+  host.persistTailcat(null, [PHONE, OTHER], b.pairing);
+  host.recordTailcatPaired(OTHER, b.pairing);
+  assert.deepEqual(host.tailcatAllowedClients(), [OTHER], 'stale snapshot membership does not re-admit the revoked key');
+  // The same phone paired again through a new offer (the helper says so with paired) is reachable, and links to the
+  // new device whichever comes first, the helper's paired or the phone's consume.
+  const c = offer(cli);
+  host.persistTailcat(null, [PHONE, OTHER], c.pairing);
+  assert.deepEqual(host.tailcatAllowedClients(), [OTHER]);
+  host.recordTailcatPaired(PHONE, c.pairing);
+  assert.deepEqual(host.tailcatAllowedClients(), [PHONE, OTHER]);
+  const viaC = cli.consumePairing(c.token, 'Synthetic phone');
+  assert.deepEqual(host.tailcatClientCounts(), { linked: 1, pending: 1 }, 'paired, then consume: PHONE linked, OTHER still pending');
+  assert.equal(cli.revokeDevice(viaC.deviceId), true);
+  const d = offer(cli);
+  cli.consumePairing(d.token, 'Synthetic phone');
+  host.recordTailcatPaired(PHONE, d.pairing);
+  assert.deepEqual(host.tailcatAllowedClients(), [PHONE, OTHER]);
+  assert.deepEqual(host.tailcatClientCounts(), { linked: 1, pending: 1 }, 'consume, then paired: PHONE linked to the new device');
+});
+
+test('a phone that pairs through a window a newer one replaced is recorded under its own offer, and its consume links it', async t => {
+  const { dir, config } = await tailcatSetup(t), log = join(dir, 'helper.log');
+  // The first window's phone pairs 600 ms later, after the second window has opened; the second gets no phone.
+  fakeEnv(t, { FAKE_TAILCAT_LOG: log, FAKE_TAILCAT_AUTOPAIR: PHONE, FAKE_TAILCAT_PAIR_DELAYS: '600,-' });
+  const state = new HostState(config.statePath); t.after(() => state.close());
+  const connector = createTailcatConnector({ tailcat: config.tailcat!, state, targetPort: config.port, hostName: config.hostName, helper, pollMs: 20, sweepMs: 50 });
+  t.after(() => connector.close());
+  connector.start(); await waitFor(() => connector.status().ready);
+  const grants = { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] };
+  const a = state.createPairing(grants), b = state.createPairing(grants);
+  const first = state.requestTailcatPairing(hashSecret(a.pairingToken), a.expiresAt);
+  await waitFor(() => state.tailcatPairingRequest(first)?.status === 'open');
+  const second = state.requestTailcatPairing(hashSecret(b.pairingToken), b.expiresAt);
+  await waitFor(() => readLog(log).some(row => row.received?.command === 'pair' && row.received.window === second));
+  // The snapshot of the late pairing comes while the second window is open; the paired event names the first.
+  await waitFor(() => connector.status().address === 'tcfake-normal-address');
+  assert.equal(state.tailcatPairedThrough(hashSecret(a.pairingToken)), true, 'recorded under the window it paired through');
+  assert.equal(state.tailcatPairedThrough(hashSecret(b.pairingToken)), false);
+  state.consumePairing(a.pairingToken, 'Synthetic phone');
+  assert.deepEqual(state.tailcatClientCounts(), { linked: 1, pending: 0 });
+});
+
+test('a consume links only keys the helper named for its offer, and a revoked consumed offer admits no late key, in either order', async t => {
+  const { config } = await tailcatSetup(t);
+  const state = new HostState(config.statePath); t.after(() => state.close());
+  const grants = { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] };
+  const offer = () => { const o = state.createPairing(grants); return { token: o.pairingToken, pairing: { pairingHash: hashSecret(o.pairingToken), offerExpiresAt: o.expiresAt } }; };
+  // PHONE really paired through window Z, but its snapshot came while window A was open, so it is guessed as A's.
+  for (const pairedFirst of [false, true]) {
+    const z = offer(), a = offer();
+    state.persistTailcat(null, [PHONE], a.pairing);
+    if (pairedFirst) state.recordTailcatPaired(PHONE, z.pairing);
+    const other = state.consumePairing(a.token, 'Other synthetic phone');  // A's own phone, whose key is not here yet
+    if (!pairedFirst) state.recordTailcatPaired(PHONE, z.pairing);
+    const mine = state.consumePairing(z.token, 'Synthetic phone');
+    assert.equal(state.revokeDevice(other.deviceId), true);
+    assert.deepEqual(state.tailcatAllowedClients(), [PHONE], `paired ${pairedFirst ? 'before' : 'after'} A's consume: PHONE stays linked to its own device`);
+    assert.equal(state.revokeDevice(mine.deviceId), true);
+    assert.deepEqual(state.tailcatAllowedClients(), []);
+  }
+  // A phone consumes offer B and its device is revoked before the helper names its key; the late paired, and a
+  // snapshot guessed as B's, admit nothing. In the other order the key is already linked and revocation removes it.
+  for (const pairedFirst of [false, true]) {
+    const b = offer();
+    if (pairedFirst) state.recordTailcatPaired(OTHER, b.pairing);
+    const device = state.consumePairing(b.token, 'Synthetic phone');
+    assert.equal(state.revokeDevice(device.deviceId), true);
+    state.recordTailcatPaired(OTHER, b.pairing);
+    state.persistTailcat(null, [OTHER], b.pairing);
+    assert.deepEqual(state.tailcatAllowedClients(), [], `paired ${pairedFirst ? 'before' : 'after'} the revocation`);
+    assert.deepEqual(state.tailcatClientCounts(), { linked: 0, pending: 0 });
+  }
+  // An old helper (paired without its window): persist, consume, then paired while the same window is open links the
+  // key to that device. When another window is open by then, its offer differs from the key's and nothing links.
+  for (const sameWindow of [true, false]) {
+    const key = 'nodekey:' + (sameWindow ? 'e1' : 'f2').repeat(32), c = offer(), d = offer();
+    state.persistTailcat(null, [key], c.pairing);
+    const device = state.consumePairing(c.token, 'Synthetic phone');
+    state.recordTailcatPaired(key, sameWindow ? c.pairing : d.pairing, false);
+    assert.deepEqual(state.tailcatClientCounts(), sameWindow ? { linked: 1, pending: 0 } : { linked: 0, pending: 1 }, `old helper, ${sameWindow ? 'same' : 'another'} window`);
+    state.consumePairing(d.token, 'Other synthetic phone');
+    assert.deepEqual(state.tailcatClientCounts(), sameWindow ? { linked: 1, pending: 0 } : { linked: 0, pending: 1 }, 'the other window\'s consume does not take the key');
+    if (sameWindow) { assert.equal(state.revokeDevice(device.deviceId), true); assert.deepEqual(state.tailcatAllowedClients(), []); }
+  }
+  // The snapshot guessed window E, the old helper's paired came while F was open: E's later consume (another phone)
+  // does not take the key on that guess.
+  const e = offer(), f = offer(), guessed = 'nodekey:' + 'a3'.repeat(32);
+  state.persistTailcat(null, [guessed], e.pairing);
+  state.recordTailcatPaired(guessed, f.pairing, false);
+  state.consumePairing(e.token, 'Other synthetic phone');
+  assert.deepEqual(state.tailcatClientCounts(), { linked: 0, pending: 2 }, 'the guess is not confirmed by another window');
+});
+
+test('a helper from before window names: its paired without a window never brings back a revoked key', async t => {
+  const { dir, config } = await tailcatSetup(t), log = join(dir, 'helper.log');
+  // The first window's phone pairs; paired (without a window) comes 800 ms after its persist. The second window gets no phone.
+  fakeEnv(t, { FAKE_TAILCAT_LOG: log, FAKE_TAILCAT_AUTOPAIR: PHONE, FAKE_TAILCAT_OLD_HELPER: '1', FAKE_TAILCAT_PAIR_DELAYS: '50,-', FAKE_TAILCAT_PAIRED_AFTER: '800' });
+  const state = new HostState(config.statePath); t.after(() => state.close());
+  const connector = createTailcatConnector({ tailcat: config.tailcat!, state, targetPort: config.port, hostName: config.hostName, helper, pollMs: 20, sweepMs: 50 });
+  t.after(() => connector.close());
+  connector.start(); await waitFor(() => connector.status().ready);
+  const grants = { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] };
+  const a = state.createPairing(grants), b = state.createPairing(grants);
+  state.requestTailcatPairing(hashSecret(a.pairingToken), a.expiresAt);
+  await waitFor(() => state.tailcatClientCounts().pending === 1);
+  // The phone consumes A and is revoked; then a new window B opens before the old helper's paired arrives.
+  const device = state.consumePairing(a.pairingToken, 'Synthetic phone');
+  assert.equal(state.revokeDevice(device.deviceId), true); connector.sweep();
+  const second = state.requestTailcatPairing(hashSecret(b.pairingToken), b.expiresAt);
+  await waitFor(() => readLog(log).some(row => row.received?.command === 'pair' && row.received.window === second));
+  await waitFor(() => connector.status().address === 'tcfake-normal-address');  // the paired event was taken, not dropped
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.deepEqual(state.tailcatAllowedClients(), [], 'a paired without its window does not bring back the revoked key under B');
+  assert.equal(state.tailcatPairedThrough(hashSecret(b.pairingToken)), false);
+});
+
+test('a helper from before window names: events from the window before, taken after the next was asked for, keep its offer', async t => {
+  const { config } = await tailcatSetup(t);
+  // Window A's phone pairs 600 ms after A opens; the helper opens window B (asked for at once) only after 1500 ms, so
+  // A's persist and paired (without window) come while B is asked for but not open yet.
+  fakeEnv(t, { FAKE_TAILCAT_AUTOPAIR: PHONE, FAKE_TAILCAT_OLD_HELPER: '1', FAKE_TAILCAT_PAIR_DELAYS: '600,-', FAKE_TAILCAT_PAIRING_DELAYS: '0,1500' });
+  const state = new HostState(config.statePath); t.after(() => state.close());
+  const connector = createTailcatConnector({ tailcat: config.tailcat!, state, targetPort: config.port, hostName: config.hostName, helper, pollMs: 20, sweepMs: 50 });
+  t.after(() => connector.close());
+  connector.start(); await waitFor(() => connector.status().ready);
+  const grants = { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] };
+  const a = state.createPairing(grants), b = state.createPairing(grants);
+  const first = state.requestTailcatPairing(hashSecret(a.pairingToken), a.expiresAt);
+  await waitFor(() => state.tailcatPairingRequest(first)?.status === 'open');
+  state.requestTailcatPairing(hashSecret(b.pairingToken), b.expiresAt);
+  await waitFor(() => connector.status().address === 'tcfake-normal-address');
+  assert.equal(state.tailcatPairedThrough(hashSecret(b.pairingToken)), false, 'not taken as window B\'s');
+  const other = state.consumePairing(b.pairingToken, 'Other synthetic phone');
+  assert.deepEqual(state.tailcatClientCounts(), { linked: 0, pending: 1 });
+  const mine = state.consumePairing(a.pairingToken, 'Synthetic phone');
+  assert.deepEqual(state.tailcatClientCounts(), { linked: 1, pending: 0 }, 'linked through A');
+  assert.equal(state.revokeDevice(other.deviceId), true); assert.deepEqual(state.tailcatAllowedClients(), [PHONE]);
+  assert.equal(state.revokeDevice(mine.deviceId), true); assert.deepEqual(state.tailcatAllowedClients(), []);
+});
+
+for (const late of [false, true]) {
+  test(`a helper from before window names: a paired without window while an earlier window is unfinished links nowhere (${late ? 'after' : 'before'} that window's deadline)`, async t => {
+    const { config } = await tailcatSetup(t);
+    // Window A (2 s) gets its phone 600 ms or 3 s after it opens; window B, asked for at once, opens first. The helper
+    // reports a phone of a replaced window too, at any time, so A's paired (without window) could be A's or B's.
+    fakeEnv(t, { FAKE_TAILCAT_AUTOPAIR: PHONE, FAKE_TAILCAT_OLD_HELPER: '1', FAKE_TAILCAT_PAIR_DELAYS: `${late ? 3000 : 600},-`, FAKE_TAILCAT_WINDOW_SECONDS: '2,120' });
+    const state = new HostState(config.statePath); t.after(() => state.close());
+    const connector = createTailcatConnector({ tailcat: config.tailcat!, state, targetPort: config.port, hostName: config.hostName, helper, pollMs: 20, sweepMs: 50 });
+    t.after(() => connector.close());
+    connector.start(); await waitFor(() => connector.status().ready);
+    const grants = { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] };
+    const a = state.createPairing(grants), b = state.createPairing(grants);
+    const first = state.requestTailcatPairing(hashSecret(a.pairingToken), a.expiresAt);
+    await waitFor(() => state.tailcatPairingRequest(first)?.status === 'open');
+    const second = state.requestTailcatPairing(hashSecret(b.pairingToken), b.expiresAt);
+    await waitFor(() => state.tailcatPairingRequest(second)?.status === 'open');
+    // Refused: the helper restarts, which ends window A, and the key is dropped.
+    await waitFor(() => connector.status().restarts === 1, 6000);
+    assert.equal(state.tailcatPairingRequest(second)?.status, 'failed', 'B fails; the CLI says so and the phone pairs again');
+    state.consumePairing(b.pairingToken, 'Other synthetic phone');
+    state.consumePairing(a.pairingToken, 'Synthetic phone');
+    assert.deepEqual(state.tailcatClientCounts().linked, 0);
+    await waitFor(() => !state.tailcatAllowedClients().includes(PHONE));
+    // After the restart, the same phone pairs through a new window C as a first pairing (its phone within C's 2 s).
+    if (late) return;
+    await waitFor(() => connector.status().ready);
+    const c = state.createPairing(grants);
+    state.requestTailcatPairing(hashSecret(c.pairingToken), c.expiresAt);
+    await waitFor(() => state.tailcatPairedThrough(hashSecret(c.pairingToken)), 6000);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    state.consumePairing(c.pairingToken, 'Synthetic phone');
+    assert.deepEqual(state.tailcatClientCounts(), { linked: 1, pending: 0 });
+  });
+}
+
+test('a helper from before window names: after a window\'s phone paired, the next window links as before', async t => {
+  const { config } = await tailcatSetup(t);
+  fakeEnv(t, { FAKE_TAILCAT_AUTOPAIR: `${PHONE},${OTHER}`, FAKE_TAILCAT_OLD_HELPER: '1' });
+  const state = new HostState(config.statePath); t.after(() => state.close());
+  const connector = createTailcatConnector({ tailcat: config.tailcat!, state, targetPort: config.port, hostName: config.hostName, helper, pollMs: 20, sweepMs: 50 });
+  t.after(() => connector.close());
+  connector.start(); await waitFor(() => connector.status().ready);
+  const grants = { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] };
+  const a = state.createPairing(grants);
+  state.requestTailcatPairing(hashSecret(a.pairingToken), a.expiresAt);
+  await waitFor(() => state.tailcatPairedThrough(hashSecret(a.pairingToken)) && connector.status().address === 'tcfake-normal-address');
+  state.consumePairing(a.pairingToken, 'Synthetic phone');
+  const b = state.createPairing(grants);
+  state.requestTailcatPairing(hashSecret(b.pairingToken), b.expiresAt);
+  await waitFor(() => state.tailcatPairedThrough(hashSecret(b.pairingToken)));
+  await new Promise(resolve => setTimeout(resolve, 200));  // B's paired after its persist
+  state.consumePairing(b.pairingToken, 'Other synthetic phone');
+  assert.deepEqual(state.tailcatClientCounts(), { linked: 2, pending: 0 });
+});
+
+test('a helper from before window names: a first pairing links as before', async t => {
+  const { config } = await tailcatSetup(t);
+  fakeEnv(t, { FAKE_TAILCAT_AUTOPAIR: PHONE, FAKE_TAILCAT_OLD_HELPER: '1' });
+  const state = new HostState(config.statePath); t.after(() => state.close());
+  const connector = createTailcatConnector({ tailcat: config.tailcat!, state, targetPort: config.port, hostName: config.hostName, helper, pollMs: 20, sweepMs: 50 });
+  t.after(() => connector.close());
+  connector.start(); await waitFor(() => connector.status().ready);
+  const a = state.createPairing({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] });
+  state.requestTailcatPairing(hashSecret(a.pairingToken), a.expiresAt);
+  await waitFor(() => connector.status().address === 'tcfake-normal-address');
+  assert.equal(state.tailcatPairedThrough(hashSecret(a.pairingToken)), true);
+  state.consumePairing(a.pairingToken, 'Synthetic phone');
+  assert.deepEqual(state.tailcatClientCounts(), { linked: 1, pending: 0 });
+  assert.deepEqual(state.tailcatAllowedClients(), [PHONE]);
 });
 
 test('Settings pairing: the QR returns while the emoji window waits, the page shows the phone\'s emoji, and its answer decides', async t => {

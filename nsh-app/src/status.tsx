@@ -108,12 +108,14 @@ export function ConnectionBar(props: { reach?: Reach; always?: boolean }) {
   )
 }
 
+export const connectionDotShown = (reach: Reach = live) => !reach.sample?.()
+
 /** In a chat's header, where a row would take the chat's room. */
 export function ConnectionDot(props: { reach?: Reach }) {
   const r = props.reach ?? live
   const cause = shownCause(r)
   return (
-    <If when={!r.sample?.()}>
+    <If when={connectionDotShown(r)}>
     <View role="button" testID="connection-dot" accessibilityLabel={`${S.reach.title}: ${titleOf(cause(), r)}`} onPress={() => r.open.set(true)} hitSlop={8}
       class="w-[32px] h-[36px] items-center justify-center active:opacity-60">
       <Dot cause={cause()} />

@@ -13,7 +13,7 @@ import { compareDshVersions, isCompatibleDshVersion, isDshSemver, isVerifiedDshV
 const RC2_LINE = /^0\.2\.1(?:-rc\.(?:[2-9]|[1-9]\d+))?$/;
 export const rc2Family = version => RC2_LINE.test(version);
 /** 0.2.2 release candidates and the release (inspected and run from rc.1). Their composition differs from rc.2's:
- * dsh-tools no longer takes `mode` (native execution is the separate dsh-tool-executor-native plugin, dsh-tools
+ * dsh-tools no longer takes `mode` (native execution is the separate dsh-tool-executor-native plugin, dsh-tool-registry-native from alpha.3, dsh-tools
  * README), and the SessionController also injects `typertGateway`, which dsh-api-gateway provides
  * (dsh-base/cordis.patch.yml mounts it). */
 const GATEWAY_LINES = /^(?:0\.2\.2(?:-rc\.(?:0|[1-9]\d*))?|0\.2\.3(?:-(?:alpha|beta|rc)\.(?:0|[1-9]\d*))?)$/;
@@ -24,7 +24,13 @@ const GATEWAY_LINES = /^(?:0\.2\.2(?:-rc\.(?:0|[1-9]\d*))?|0\.2\.3(?:-(?:alpha|b
 const later = version => isDshSemver(version) && compareDshVersions(version, UNVERIFIED_FROM) >= 0 && isCompatibleDshVersion(version);
 export const trialComposition = version => later(version) && !isVerifiedDshVersion(version);
 export const usesGatewayComposition = version => GATEWAY_LINES.test(version) || later(version);
-export const checksAlphaNativeRelay = version => version === '0.2.3-alpha.2';
+export const checksAlphaNativeRelay = version => ['0.2.3-alpha.2', '0.2.3-alpha.3'].includes(version);
+/** 0.2.3-alpha.3 renamed dsh-tool-executor-native to dsh-tool-registry-native (`setExecutor` became `setRoot`) and
+ * replaced `ctx.tools.schemas()` with `getAll()` (alpha.3 docs/upgrade-guide/v0.2.3-alpha.2/tool-registry-roots). */
+export const usesRegistryRoots = version => usesGatewayComposition(version) && compareDshVersions(version, '0.2.3-alpha.3') >= 0;
+export const toolRoot = version => usesRegistryRoots(version) ? 'dsh-tool-registry-native' : 'dsh-tool-executor-native';
+/** Names of the tools the deployment scope offers the model. */
+export const visibleTools = ctx => typeof ctx.tools.getAll === 'function' ? ctx.tools.getAll().map(tool => tool.name) : ctx.tools.schemas();
 export const canaryAccepts = version => ['0.2.0-rc.2', '0.2.1-alpha.1'].includes(version) || rc2Family(version) || usesGatewayComposition(version);
 const COMPONENTS = [
   ['cordis-plugin-timer', {}], ['dsh-typert-registry', {}],
@@ -43,7 +49,7 @@ export function officialLoader(runtimeRoot) {
   const require = createRequire(path.join(runtimeRoot, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'));
   const evidence = [];
   let installedVersion;
-  const allowed = new Set(['cordis', 'cordis-plugin-loader', 'cordis-plugin-include', 'dsh-app-boot', 'dsh-agent-preset-registry', 'dsh-agent-preset', 'dsh-api-workspace-controller', 'dsh-credentials', 'dsh-subagent', 'dsh-subagent-fork-in-process', 'dsh-subagent-spawn-in-process', ...COMPONENTS.map(([id]) => id), 'dsh-api-remote-access', 'dsh-working-directory', 'dsh-api-gateway', 'dsh-tool-executor-native', 'dsh-tool-todo', 'dsh-session-projection-cache', 'dsh-session-persistence-jsonl', 'dsh-storage-json', 'dsh-fs-local', 'dsh-attachment-local']);
+  const allowed = new Set(['cordis', 'cordis-plugin-loader', 'cordis-plugin-include', 'dsh-app-boot', 'dsh-agent-preset-registry', 'dsh-agent-preset', 'dsh-api-workspace-controller', 'dsh-credentials', 'dsh-subagent', 'dsh-subagent-fork-in-process', 'dsh-subagent-spawn-in-process', ...COMPONENTS.map(([id]) => id), 'dsh-api-remote-access', 'dsh-working-directory', 'dsh-api-gateway', 'dsh-tool-executor-native', 'dsh-tool-registry-native', 'dsh-tool-todo', 'dsh-session-projection-cache', 'dsh-session-persistence-jsonl', 'dsh-storage-json', 'dsh-fs-local', 'dsh-attachment-local']);
   for (const id of ['dsh-host-webserver', 'dsh-host-authentication-token']) allowed.add(id);
   return {
     evidence,
@@ -81,7 +87,7 @@ export async function composeRuntime(loader, directories, { compression = 'none'
     // 0.2.1-rc.2 adds required remote-access and working-directory services to the composition.
     const rc2Extras = [['dsh-api-remote-access', {}], ['dsh-working-directory', { defaultDirectory: directories.workspace }]];
     const components = usesGatewayComposition(version)
-      ? [...COMPONENTS.map(([id, config]) => [id, id === 'dsh-tools' ? {} : config]), ['dsh-tool-executor-native', {}], ...rc2Extras, ['dsh-api-gateway', {}]]
+      ? [...COMPONENTS.map(([id, config]) => [id, id === 'dsh-tools' ? {} : config]), [toolRoot(version), {}], ...rc2Extras, ['dsh-api-gateway', {}]]
       : rc2Family(version) ? [...COMPONENTS, ...rc2Extras] : COMPONENTS;
     for (const [id, config] of [
       ...components,
@@ -107,7 +113,7 @@ export async function composeRuntime(loader, directories, { compression = 'none'
     }
     assert.deepEqual(ctx.llm.listProviders().map(provider => provider.id), [PROVIDER]);
     assert.deepEqual(ctx.llm.listConfigurableProviders(), []);
-    assert.deepEqual(ctx.tools.schemas(), []);
+    assert.deepEqual(visibleTools(ctx), []);
     ctx.tools.guard(() => 'Tool execution is prohibited in the real DSH canary');
     const workspace = await ctx.workspaceRegistry.create(directories.workspace, 'Synthetic canary workspace');
     return { ctx, deterministic, mounted, workspace, version: loader.installedVersion, async dispose() {

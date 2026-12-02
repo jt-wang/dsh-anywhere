@@ -46,6 +46,9 @@ export const ES: Strings = {
   allow: 'Permitir', reject: 'Rechazar', allowTool: (tool: string) => `¿Permitir ${tool}?`, sendAnswer: 'Enviar respuesta', otherAnswer: 'Otra respuesta', yourAnswer: 'Tu respuesta', waiting: 'Esperándote',
   answerReady: 'Respuesta lista', turnFailed: 'Se detuvo por un error',
   turnError: 'Este turno falló', taskStopped: 'Tarea detenida',
+  stopped: 'Detenido', resend: 'Reenviar', recovery: {
+    auth: 'Actualiza la clave de API en los ajustes del proveedor de modelos de DSH en el ordenador y reenvía el mensaje.', quota: 'Espera a que se restablezca la cuota o elige otro modelo y reenvía el mensaje.',
+    signedOut: 'Inicia sesión en DeepSeek desde DSH en el ordenador y reenvía el mensaje.', interrupted: 'Reenvía el mensaje para empezar de nuevo.', other: 'Reenvía el mensaje para volver a intentarlo. Si sigue fallando, cambia de modelo.' },
   failure: { auth: 'La clave de API no es válida', quota: 'Se agotó la cuota de solicitudes.', accountSignedOut: 'Se detuvo porque cerraste sesión en DeepSeek.',
     interrupted: 'El proceso de DSH terminó antes de que acabara este turno (por ejemplo, se forzó su cierre, falló o se agotó el tiempo al apagarse), así que el turno se cerró cuando DSH se reinició. Se desconoce el resultado de las llamadas a herramientas sin terminar.',
     accountSignInRequired: 'Inicia sesión en DeepSeek y comprueba que el destino de la solicitud admita la autenticación de cuenta.' }, needsDecision: 'El agente necesita tu decisión', watchingTitle: (n: number) => n === 1 ? 'Un agente está trabajando' : `${n} agentes están trabajando`,
