@@ -66,6 +66,7 @@ targets:
         # The app uses only standard algorithms (TLS, WireGuard through Tailcat), so App Store Connect takes no declaration
         # for it; every build still needs the answer, and an unanswered one cannot reach testers.
         ITSAppUsesNonExemptEncryption: false
+        NSPhotoLibraryAddUsageDescription: Save images from your chat to Photos when you choose Save to Photos.
         NSCameraUsageDescription: Камера читает код подключения на экране компьютера.
         NSMicrophoneUsageDescription: Record speech to transcribe on your linked computer and insert into your draft. Nothing is sent to the chat automatically.
         NSLocalNetworkUsageDescription: On the same Wi-Fi, the phone reaches your computer directly instead of through a relay.

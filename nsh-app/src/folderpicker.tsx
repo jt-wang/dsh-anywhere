@@ -5,6 +5,8 @@ import { Scroll, signal, Text, View } from 'nsh'
 import { Input } from 'nsh/base'
 import { addFolder, createAndAdd, FolderSource, matching, recentProjects, typedPath, type AddOutcome, type FolderEntry, type FolderListing } from './folders.ts'
 import { shortPath } from './files.ts'
+import { readFailure, type ReadFailure } from './read-failure.ts'
+import { ReadFailureCard, StatusCard, statusWords } from './settings-status.tsx'
 import { dsh } from './state.ts'
 import { readable, S } from './strings.ts'
 import { Chevron, glide, Icon, IconButton } from './ui.tsx'
@@ -18,7 +20,8 @@ export function FolderPicker(props: { workspaces: () => Workspace[]; chats: () =
   const source = new FolderSource(io)
   const listing = signal<FolderListing | undefined>(undefined)
   const loading = signal(true)
-  const failure = signal('')
+  const failure = signal<ReadFailure | undefined>(undefined)
+  const refusal = signal('')
   const query = signal('')
   const showHidden = signal(false)
   const busy = signal('')
@@ -28,9 +31,16 @@ export function FolderPicker(props: { workspaces: () => Workspace[]; chats: () =
   let last: string | undefined
   const browse = async (path?: string) => {
     const n = ++asked; last = path
-    loading.set(true); failure.set(''); error.set(''); problem.set(undefined)
+    loading.set(true); failure.set(undefined); refusal.set(''); error.set(''); problem.set(undefined)
     try { const l = await source.list(path); if (n === asked) { glide(); listing.set(l); if (path !== undefined) query.set('') } }
-    catch (e) { if (n === asked) { glide(); failure.set(readable(e)) } }
+    // No glide here: on iOS a layout animation while the failure card mounts drops the tint of the sheet's icons.
+    catch (e) {
+      if (n === asked) {
+        const code = (e as { code?: unknown })?.code
+        const message = typeof code === 'string' ? S.dsh[code] : undefined
+        if (typeof message === 'string') refusal.set(message); else failure.set(readFailure(e))
+      }
+    }
     finally { if (n === asked) loading.set(false) }
   }
   browse()
@@ -41,6 +51,7 @@ export function FolderPicker(props: { workspaces: () => Workspace[]; chats: () =
   const search = () => (typed() ? '' : query())
   const recent = () => (atTop() ? matching(search(), recentProjects(props.workspaces(), props.chats()), (w) => [w.title, w.path]) : [])
   const entries = () => matching(search(), (listing()?.entries ?? []).filter((e) => showHidden() || !e.hidden), (e) => [e.name])
+  const showListing = () => !loading() && !failure() && !refusal() && listing()
   const crumbs = () => listing()?.crumbs ?? []
   const crumbName = (c: FolderEntry, i: number) => (i === 0 && c.path === home() ? S.homeFolder : i === 0 ? shortPath(c.name, 24) : c.name)
   const here = () => { const c = crumbs(); return c.length ? crumbName(c.at(-1)!, c.length - 1) : '' }
@@ -94,7 +105,7 @@ export function FolderPicker(props: { workspaces: () => Workspace[]; chats: () =
       </If>
       <Scroll style={{ flexShrink: 1 }} contentClass="pb-2">
         <If when={recent().length > 0}>
-          <Text class="px-5 pt-2 pb-1 text-muted-foreground text-[12px]">{S.recentProjects}</Text>
+          <View class="px-5 pt-2 pb-1"><Text class="text-muted-foreground text-[12px]">{S.recentProjects}</Text></View>
           {recent().map((w) => (
             <View role="button" testID={`recent-${w.workspaceId}`} accessibilityLabel={`${w.title}, ${w.path}`} onPress={() => browse(w.path)} class={row}>
               <Icon name="folder" size={18} />
@@ -103,32 +114,32 @@ export function FolderPicker(props: { workspaces: () => Workspace[]; chats: () =
             </View>
           ))}
         </If>
-        <If when={crumbs().length > 1}>
-          <View role="button" testID="folder-up" accessibilityLabel={S.upTo(crumbName(crumbs().at(-2)!, crumbs().length - 2))} onPress={() => browse(crumbs().at(-2)!.path)} class={row}>
-            <View class="rotate-180"><Chevron dir="right" font={15} /></View>
-            <Text class="flex-1 text-muted-foreground text-[15px] leading-[21px] line-clamp-1">{crumbName(crumbs().at(-2)!, crumbs().length - 2)}</Text>
-          </View>
-        </If>
-        <If when={atTop() && listing() && entries().length > 0}><Text class="px-5 pt-3 pb-1 text-muted-foreground text-[12px]">{S.foldersIn(here())}</Text></If>
-        {entries().map((e) => (
-          <View role="button" testID={`folder-${e.name}`} accessibilityLabel={`${e.name}, ${S.folder}`} onPress={() => browse(e.path)} class={row}>
-            <Icon name="folder" size={18} />
-            <Text class={`flex-1 text-[15px] leading-[21px] line-clamp-2 ${e.hidden ? 'text-muted-foreground' : 'text-foreground'}`}>{e.name}</Text>
-            <Chevron dir="right" font={14} />
-          </View>
-        ))}
-        <If when={listing()?.truncated}><Text class="px-5 pt-2 text-muted-foreground text-[12px]">{S.foldersTruncated}</Text></If>
-        <If when={loading()}><Text class="px-5 py-4 text-muted-foreground text-[15px]">{S.filesLoading}</Text></If>
-        <If when={!loading() && !failure() && listing() && !entries().length}>
-          <Text class="px-5 py-4 text-muted-foreground text-[15px]">{search().trim() ? S.noFolderMatches : S.noFolders}</Text>
-        </If>
-        <If when={failure()}>
-          <View class="px-5 py-3 gap-2 items-start">
-            <Text class="text-muted-foreground text-[15px] leading-[21px]">{failure()}</Text>
-            <View role="button" testID="folders-retry" accessibilityLabel={S.retry} onPress={() => browse(last)} class="px-4 min-h-[40px] rounded-[10px] bg-secondary items-center justify-center active:opacity-70">
-              <Text class="text-foreground text-[15px] font-medium">{S.retry}</Text>
+        <If when={showListing()}>
+          <If when={crumbs().length > 1}>
+            <View role="button" testID="folder-up" accessibilityLabel={S.upTo(crumbName(crumbs().at(-2)!, crumbs().length - 2))} onPress={() => browse(crumbs().at(-2)!.path)} class={row}>
+              <View class="rotate-180"><Chevron dir="right" font={15} /></View>
+              <Text class="flex-1 text-muted-foreground text-[15px] leading-[21px] line-clamp-1">{crumbName(crumbs().at(-2)!, crumbs().length - 2)}</Text>
             </View>
-          </View>
+          </If>
+          <If when={atTop() && entries().length > 0}><View class="px-5 pt-3 pb-1"><Text class="text-muted-foreground text-[12px]">{S.foldersIn(here())}</Text></View></If>
+          {entries().map((e) => (
+            <View role="button" testID={`folder-${e.name}`} accessibilityLabel={`${e.name}, ${S.folder}`} onPress={() => browse(e.path)} class={row}>
+              <Icon name="folder" size={18} />
+              <Text class={`flex-1 text-[15px] leading-[21px] line-clamp-2 ${e.hidden ? 'text-muted-foreground' : 'text-foreground'}`}>{e.name}</Text>
+              <Chevron dir="right" font={14} />
+            </View>
+          ))}
+          <If when={listing()?.truncated}><View class="px-5 pt-2"><Text class="text-muted-foreground text-[12px]">{S.foldersTruncated}</Text></View></If>
+          <If when={!entries().length}>
+            <View class="px-5 py-4"><Text class="text-muted-foreground text-[15px]">{search().trim() ? S.noFolderMatches : S.noFolders}</Text></View>
+          </If>
+        </If>
+        <If when={loading()}><View class="px-5 py-4"><Text class="text-muted-foreground text-[15px]">{S.filesLoading}</Text></View></If>
+        <If when={!loading() && failure()}>
+          <View class="px-5 py-3"><ReadFailureCard testID="folders-status" name={statusWords().foldersName} reason={failure()!} forbiddenBody={statusWords().foldersForbiddenBody} retryId="folders-retry" retry={() => browse(last)} /></View>
+        </If>
+        <If when={!loading() && refusal()}>
+          <View class="px-5 py-3"><StatusCard testID="folders-refused" title={statusWords().folderRefusedTitle} body={refusal()} /></View>
         </If>
       </Scroll>
       <If when={problem()}>
@@ -152,8 +163,8 @@ export function FolderPicker(props: { workspaces: () => Workspace[]; chats: () =
           <If when={problem()?.kind === 'not-directory'}><Text class="text-foreground text-[15px] leading-[21px]">{S.notAFolder}</Text></If>
         </View>
       </If>
-      <If when={error()}><Text class="px-5 pt-2 text-destructive text-[13px] leading-[18px]">{error()}</Text></If>
-      <If when={listing() && !problem()}>
+      <If when={error()}><View class="px-5 pt-2"><Text class="text-destructive text-[13px] leading-[18px]">{error()}</Text></View></If>
+      <If when={showListing() && !problem()}>
         <View class="px-5 pt-3 pb-1">
           <View role="button" testID="use-folder" accessibilityLabel={`${S.addThisFolder}: ${listing()?.path ?? ''}`} onPress={() => add(listing()!.path)} class="rounded-[10px] bg-primary py-3 items-center active:opacity-80">
             <Text class="text-primary-foreground text-[15px] font-medium">{busy() || S.addThisFolder}</Text>

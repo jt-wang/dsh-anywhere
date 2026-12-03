@@ -1,7 +1,7 @@
 // The app's words in French: international French addressing the person as vous, translated from the English in
 // strings.ts. Desktop has only en and zh dictionaries, so none of this comes from Desktop. A no-break space comes before
 // ? ! : ; and inside « », and between a number and its unit, as French typography asks.
-import type { Strings } from './strings.ts'
+import { elapsed, type Strings } from './strings.ts'
 import type { Todo } from './fold.ts'
 import type { ScheduleUnit } from './schedules.ts'
 
@@ -22,7 +22,7 @@ export const FR: Strings = {
     unconfirmed: 'L’ordinateur n’a pas confirmé l’enregistrement du changement. Aucun nouvel envoi n’a été effectué.',
     taskFailure: 'DSH n’a pas pu lire les nouveaux enregistrements des tâches de l’équipe. Les tâches restent dans leur dernier état valide. Le mode affiché est le choix enregistré.',
   },
-  collapseThink: 'Replier le raisonnement', expandThink: 'Déplier le raisonnement',
+  elapsed: (ms) => elapsed(ms, FR), thoughtFor: (text) => `A réfléchi pendant ${text}`,
   diagnostics: {
     title: 'Diagnostic local', enabled: 'Enregistrer le diagnostic', interaction: 'Interactions', performance: 'Réactivité de l’interface', network: 'Métadonnées des requêtes', resources: 'Batterie et température',
     statusOn: 'Activé', statusOff: 'Désactivé',
@@ -37,7 +37,7 @@ export const FR: Strings = {
   cacheFailed: 'Impossible d’enregistrer sur ce téléphone. L’écran actuel reste disponible.',
   noSavedChats: 'Aucune discussion enregistrée sur ce téléphone. Connectez votre ordinateur pour les charger.',
   noSavedHistory: 'Cette discussion n’est pas encore enregistrée. Connectez-vous pour charger l’historique.',
-  think: 'Réfléchir', chats: 'Discussions', newChat: 'Nouvelle discussion', untitled: 'Nouvelle discussion', message: 'Message à DSH', send: 'Envoyer', sending: 'Envoi…', sendingSlow: 'Envoi en cours. Votre ordinateur n’a pas encore répondu', delivered: 'Remis', deliveredIdle: 'Remis. L’agent n’a pas encore commencé', queued: 'En file d’attente', notSent: 'Non envoyé. Touchez pour réessayer',
+  chats: 'Discussions', newChat: 'Nouvelle discussion', untitled: 'Nouvelle discussion', message: 'Message à DSH', send: 'Envoyer', sending: 'Envoi…', sendingSlow: 'Envoi en cours. Votre ordinateur n’a pas encore répondu', delivered: 'Remis', deliveredIdle: 'Remis. L’agent n’a pas encore commencé', queued: 'En file d’attente', notSent: 'Non envoyé. Touchez pour réessayer',
   privacy: 'Confidentialité', tryIt: { entry: 'Essayer avec des données d’exemple', banner: 'Données d’exemple sur ce téléphone. Rien n’est envoyé.', leave: 'Associer un ordinateur', exit: 'Quitter l’exemple', computer: 'Ordinateur d’exemple', model: 'Modèle d’exemple', onPhone: 'Données d’exemple sur ce téléphone', noAttach: 'Pour joindre des fichiers, associez un ordinateur.', workspace: 'projet-exemple', fixTitle: 'Corriger le test de connexion', fixAsk: 'Le test de connexion échoue. Peux-tu le corriger ?', fixAnswer: 'Le test attendait l’ancien message d’erreur. Je l’ai mis à jour et les 24 tests passent.', deleteTitle: 'Supprimer l’ancien dossier de build', deleteAsk: 'Supprime l’ancien dossier de build, s’il te plaît.', deleteReason: 'Supprimer le dossier build/old', deleteAnswer: 'C’est fait. L’ancien dossier de build a disparu.', deleteRejected: 'D’accord, je n’ai pas touché au dossier.', nameTitle: 'Choisir un nom pour la version', nameAsk: 'Aide-moi à nommer la prochaine version.', nameQuestion: 'Quel nom préfères-tu ?', nameOptions: ['Port', 'Lanterne', 'Prairie'], nameAnswer: (name: string) => `Bon choix. La version s’appelle maintenant ${name}.`, reply: 'Ceci est une réponse d’exemple. Dans la vraie app, votre message va à l’agent sur votre ordinateur et sa réponse revient ici.', taskTitle: 'Vérifier les dépendances', taskPrompt: 'Cherche les dépendances obsolètes et liste-les.', readme: '# Projet d’exemple\n\nUn petit projet pour essayer DSH Anywhere.\n' },
   pairAgainOwn: 'Ne scannez que le code affiché sur l’écran de votre propre ordinateur. Ce téléphone reste associé tel quel jusqu’à ce que la nouvelle association fonctionne.',
   linkTitle: 'Associez votre ordinateur', linkHow: 'Ouvrez DSH sur votre ordinateur, affichez le code d’association DSH Anywhere et scannez-le avec ce téléphone.',
@@ -172,7 +172,7 @@ export const FR: Strings = {
     'not-found': 'Ce fichier ou dossier n’existe plus.', denied: 'L’ordinateur ne permet pas de lire cet élément.', 'not-directory': 'Ce n’est pas un dossier.',
     'not-file': 'Ce n’est pas un fichier ordinaire.', 'not-text': 'Ce fichier n’est pas un fichier texte.', 'too-large': 'Ce fichier est trop volumineux pour être affiché sur le téléphone.', outside: 'Cet élément mène en dehors de l’espace de travail de la discussion.',
   },
-  terminals: 'Terminaux', terminal: 'Terminal', newTerminal: 'Nouveau terminal', terminalsLoading: 'Chargement des terminaux…', terminalsError: 'Impossible de charger les terminaux.',
+  terminals: 'Terminaux', terminal: 'Terminal', newTerminal: 'Nouveau terminal',
   terminalsEmpty: 'Cette discussion n’a pas encore de terminal.', terminalNote: 'Les commandes s’exécutent sur votre ordinateur avec votre compte, sans la sandbox ni les approbations de l’agent.',
   terminalState: { running: 'En cours', exited: 'Terminé', failed: 'Échec' },
   terminalConnecting: 'Connexion…', terminalReadOnly: 'Une autre fenêtre a la saisie.', takeControl: 'Prendre la main',

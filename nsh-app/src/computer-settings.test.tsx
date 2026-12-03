@@ -2,6 +2,7 @@
 // own calls, and the danger zone. The whole app over a stand-in DSH shaped as 0.2.2-rc.5 answers (fixtures/computer-dsh.ts).
 import { expect, open, test, type App } from 'nsh/test'
 import { computerDsh, ORIGIN, SELF, VOICE } from './fixtures/computer-dsh.ts'
+import type { ComputerPageId } from './computer-settings.tsx'
 
 async function computerSettings(options: Parameters<typeof computerDsh>[0] = {}, platform: 'ios' | 'android' = 'ios') {
   const dsh = computerDsh(options)
@@ -20,6 +21,22 @@ async function computerSettings(options: Parameters<typeof computerDsh>[0] = {},
   return { app, dsh }
 }
 const writes = (dsh: ReturnType<typeof computerDsh>) => dsh.calls.filter(c => !/\/(describe|catalog|list[A-Za-z]*)$/.test(c.method) && c.method !== 'session/list')
+
+test('turning on voice input updates the installed plugin count when returning to Computer settings', async () => {
+  const { app } = await computerSettings()
+  await app.press('id:computer-voice'); await app.press('id:voice-enable'); await app.waitFor('id:speech-phase-local')
+  expect(app.texts()).toContain('Ready')
+  await app.back(); await app.waitFor('text:2 of 2 on')
+})
+
+test('Voice input on a read-only phone explains how to turn it on without stacking the generic settings banner', async () => {
+  const { app } = await computerSettings({ control: false })
+  await app.press('id:computer-voice')
+  await app.waitFor('text:Voice input is off on your computer')
+  expect(app.texts()).toContain('Turn it on in DSH Desktop under Plugins. This phone can only view.')
+  expect(app.shows('id:computer-read-only')).toBe(false)
+  expect(app.shows('id:voice-enable')).toBe(false)
+})
 
 test('Computer settings is one row in Settings, opening DSH Desktop\'s groups, each saying what it is set to', async () => {
   const { app, dsh } = await computerSettings()
@@ -201,6 +218,35 @@ test('a computer that cannot be read says why and can try again', async () => {
   await app.press('id:computer-retry')
   await app.waitFor('id:computer-general')
 })
+
+test('forbidden computer settings explain that settings cannot be opened without offering a retry', async () => {
+  const network = computerDsh().network
+  const app = await open('./fixtures/connected/ComputerPage.tsx', {
+    locale: 'en-US', host: { params: { page: 'general' } },
+    network: { ...network, [`POST ${ORIGIN}/api/*`]: request => request.url.endsWith('/settings/describe') ? { status: 403 } : network[`POST ${ORIGIN}/api/*`](request) },
+  })
+  await app.waitFor('id:computer-forbidden')
+  expect(app.texts()).toContain('This phone can read chats but can’t open your computer’s settings. To manage them from a phone, pair one that may run tasks.')
+  expect(app.shows('id:computer-retry')).toBe(false)
+  expect(app.shows('id:field-codingView')).toBe(false)
+})
+
+const offlinePages: Record<ComputerPageId, string> = {
+  general: 'computer-failed', subagent: 'computer-failed', loop: 'computer-failed', shell: 'computer-failed', other: 'computer-failed',
+  plugins: 'plugins-failed', models: 'models-status', presets: 'presets-status', account: 'account-status',
+  workspaces: 'workspaces-status', inventory: 'inventory-status', web: 'web-status', cua: 'cua-status', voice: 'voice-status',
+}
+for (const [page, status] of Object.entries(offlinePages)) {
+  test(`offline ${page} shows no duplicate failure or retry`, async () => {
+    const app = await open('./fixtures/connected/ComputerPage.tsx', {
+      locale: 'en-US', host: { params: { page, settingsDown: true } }, network: computerDsh({ down: true }).network,
+    })
+    await app.waitFor(`id:${status}`)
+    const texts = app.texts().filter(Boolean)
+    expect(texts).toEqual([...new Set(texts)])
+    expect(texts.filter(t => t === 'Try again')).toEqual(['Try again'])
+  })
+}
 
 test('settings a plugin declares for itself show as a form under Other plugin settings', async () => {
   const { app, dsh } = await computerSettings()

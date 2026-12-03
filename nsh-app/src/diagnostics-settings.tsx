@@ -54,11 +54,11 @@ export function DiagnosticsSettings() {
           setDiagnostics({ enabled, categories: enabled ? { interaction: false, performance: false, network: false, resources: false } : prefs().categories })
         })}
         {CATEGORIES.map((category) => toggle(category, S.diagnostics[category], () => prefs().enabled && prefs().categories[category], (value) => { setDiagnostics({ ...prefs(), categories: { ...prefs().categories, [category]: value } }) }, () => !prefs().enabled))}
-        <Text testID="diagnostics-state" class="px-[14px] py-3 text-muted-foreground text-[13px] leading-[18px]">{!prefs().enabled ? S.diagnostics.off : CATEGORIES.some(c => prefs().categories[c]) ? S.diagnostics.recording : S.diagnostics.chooseCategories}</Text>
+        <View class="px-[14px] py-3"><Text testID="diagnostics-state" class="text-muted-foreground text-[13px] leading-[18px]">{!prefs().enabled ? S.diagnostics.off : CATEGORIES.some(c => prefs().categories[c]) ? S.diagnostics.recording : S.diagnostics.chooseCategories}</Text></View>
       </View>
-      <Text class="px-2 text-muted-foreground text-[13px] leading-[18px]">{S.diagnostics.privacy}</Text>
-      <Text class="px-2 text-muted-foreground text-[13px] leading-[18px]">{S.diagnostics.retention}</Text>
-      <Text class="px-2 text-muted-foreground text-[13px] leading-[18px]">{S.diagnostics.power}</Text>
+      <View class="px-2"><Text class="text-muted-foreground text-[13px] leading-[18px]">{S.diagnostics.privacy}</Text></View>
+      <View class="px-2"><Text class="text-muted-foreground text-[13px] leading-[18px]">{S.diagnostics.retention}</Text></View>
+      <View class="px-2"><Text class="text-muted-foreground text-[13px] leading-[18px]">{S.diagnostics.power}</Text></View>
       <Text class="px-2 pt-2 text-foreground text-[14px]">{S.diagnostics.range}</Text>
       <View class="flex-row flex-wrap gap-2">
         {[{ ms: 900000, label: S.diagnostics.recent }, { ms: 3600000, label: S.diagnostics.hour }, { ms: 86400000, label: S.diagnostics.day }].map((option) => (
@@ -79,7 +79,7 @@ export function DiagnosticsSettings() {
           <View role="button" testID="diagnostics-share" onPress={share} class="rounded-[10px] bg-primary px-3 py-3 items-center"><Text class="text-primary-foreground text-[14px]">{S.diagnostics.share}</Text></View>
         </View>
       </If>
-      <If when={error() || diagnostics.failed()}><Text testID="diagnostics-error" class="px-2 text-destructive text-[13px] leading-[18px]">{S.diagnostics.failed}</Text></If>
+      <If when={error() || diagnostics.failed()}><View class="px-2"><Text testID="diagnostics-error" class="text-destructive text-[13px] leading-[18px]">{S.diagnostics.failed}</Text></View></If>
     </Scroll>
   )
 }

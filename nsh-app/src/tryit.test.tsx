@@ -1,10 +1,11 @@
 // Try it, on the pairing screen: the whole app on sample data on this phone, for someone with no computer to link, such
 // as an App Store reviewer. No pairing, no socket, no request: every test ends by checking that.
 import { expect, open, test, type App } from 'nsh/test'
+import { png } from './fixtures/presented/sample.ts'
 
 const PRIVACY = 'https://dsh-anywhere.jingtao.io/privacy/'
-const trying = async (extra: Record<string, unknown> = {}) => {
-  const app = await open('./fixtures/tryit/App.tsx', { host: { handlers: { 'link.state': { paired: false }, ...extra } }, network: {} })
+const trying = async (extra: Record<string, unknown> = {}, entry = './fixtures/tryit/App.tsx') => {
+  const app = await open(entry, { host: { handlers: { 'link.state': { paired: false }, ...extra } }, network: {} })
   await app.waitFor('id:try-it')
   await app.press('id:try-it')
   await app.waitFor('id:try-banner')
@@ -25,6 +26,22 @@ test('the pairing screen offers Try it, and it lists sample chats without pairin
   // The two sample chats that wait on the person read only Waiting for you, never Working beside it.
   await app.waitFor('id:session-try-name >> text:Waiting for you')
   expect(app.texts().includes('Working')).toBe(false)
+  stayedOnThePhone(app)
+})
+
+test('the login sample opens the presented image and gives the native viewer real bytes', async () => {
+  const app = await trying({ 'presented.saveImage': null, 'presented.share': null }, '../App.tsx')
+  await app.press('text:Fix the failing login test')
+  await app.waitFor('id:presented-image')
+  await app.press('id:presented-0')
+  await app.press('role:button[Save to Photos]')
+  await app.waitFor('text:Saved to Photos')
+  await app.press('role:button[Share]')
+  await app.waitUntil(() => app.host.calls().some(c => c.name === 'presented.share'))
+  const image = { name: 'test-image.png', mediaType: 'image/png', data: png }
+  expect(app.host.calls().filter(c => c.name.startsWith('presented.')).map(c => [c.name, c.data])).toEqual([
+    ['presented.saveImage', image], ['presented.share', image],
+  ])
   stayedOnThePhone(app)
 })
 
@@ -158,8 +175,8 @@ test('Reject stops the agent there', async () => {
   await app.waitFor('id:reject')
   await app.press('id:reject')
   await app.waitFor('text:OK, I left the folder alone.')
-  expect(app.texts()).not.toContain('Ran commands')
-  expect(app.texts()).toContain('Activity')
+  expect(app.texts().some(text => text.startsWith('Ran commands'))).toBe(false)
+  expect(app.shows('label:/^Activity · /')).toBe(true)
   stayedOnThePhone(app)
 })
 

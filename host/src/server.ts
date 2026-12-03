@@ -8,7 +8,9 @@ import { HISTORY_CUT_NOTICE } from './dsh-adapter.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { takeCredential } from './dsh-relay.ts';
+import { DshCallError, takeCredential } from './dsh-relay.ts';
+import { resolvePresented } from './presented.ts';
+import { basename } from 'node:path';
 import type { DshRelay } from './dsh-relay.ts';
 import type { IncomingMessage, Server as HttpServer, ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
@@ -62,7 +64,10 @@ const BODY_LIMIT = 64 * 1024;
 /** The companion's own calls under /dsh/companion, in DSH's call envelope: argument keys and their types, which are
  * required, and whether the call changes the computer (then the device needs execute as well as read, for every
  * workspace; `progress/settings` changes it only when it is given a value). */
-const COMPANION_CALLS: Record<string, { keys: Record<string, 'string' | 'boolean'>; required: string[]; execute: boolean | 'with-args' }> = {
+const coordinates = { sessionId: 'string', seq: 'number', index: 'number' } as const;
+const COMPANION_CALLS: Record<string, { keys: Record<string, 'string' | 'boolean' | 'number'>; required: string[]; execute: boolean | 'with-args' }> = {
+  'presented/stat': { keys: coordinates, required: Object.keys(coordinates), execute: false },
+  'presented/read': { keys: coordinates, required: Object.keys(coordinates), execute: false },
   'folders/list': { keys: { path: 'string' }, required: [], execute: false },
   'folders/check': { keys: { path: 'string' }, required: ['path'], execute: false },
   'folders/create': { keys: { path: 'string', name: 'string' }, required: ['path', 'name'], execute: true },
@@ -614,20 +619,33 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     const args = payload.args as Record<string, unknown> | null;
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new HostError('invalid_request');
     keys(args, Object.keys(spec.keys), spec.required);
-    if (Object.entries(args).some(([key, value]) => typeof value !== spec.keys[key] || (typeof value === 'string' && value.length > 4096))) throw new HostError('invalid_request');
+    if (Object.entries(args).some(([key, value]) => typeof value !== spec.keys[key] || (typeof value === 'string' && value.length > (key === 'sessionId' ? 128 : 4096))
+      || (typeof value === 'number' && (!Number.isSafeInteger(value) || value < 0)))) throw new HostError('invalid_request');
     if (spec.execute === 'with-args' && Object.keys(args).length && !executeWorkspaceIds.includes('*')) throw new HostError('forbidden');
     const path = args.path as string | undefined;
     let value: unknown;
     try {
-      const progress = method.startsWith('progress/') ? options.progress?.() : undefined;
-      if (method.startsWith('progress/') && !progress) throw new HostError('not_found');
-      value = method === 'progress/list' ? await progress!.list(signal)
-        : method === 'progress/settings' ? (Object.keys(args).length ? await progress!.configure(args as { judge?: boolean; language?: string }) : progress!.settings())
-        : method === 'folders/list' ? await folders.list(path, signal) : method === 'folders/check' ? await folders.check(path!) : await folders.create(path!, args.name as string);
+      if (method.startsWith('presented/')) {
+        const relay = options.dsh?.();
+        if (!relay) throw new HostError('unavailable');
+        const sessionId = args.sessionId as string;
+        const file = await resolvePresented(relay.call, sessionId, args.seq as number, args.index as number, signal);
+        signal.throwIfAborted(); freshDevice(device.deviceId);
+        const scope = { workspaceFileScopeId: sessionId, path: file.path };
+        if (method === 'presented/read') { await relay.readBytes(res, rpcId, scope, signal); return; }
+        const { bytes, version } = await relay.call('workspaceFiles/stat', scope, signal) as { bytes?: number; version: string };
+        value = { name: basename(file.path), description: file.description, bytes, version };
+      } else {
+        const progress = method.startsWith('progress/') ? options.progress?.() : undefined;
+        if (method.startsWith('progress/') && !progress) throw new HostError('not_found');
+        value = method === 'progress/list' ? await progress!.list(signal)
+          : method === 'progress/settings' ? (Object.keys(args).length ? await progress!.configure(args as { judge?: boolean; language?: string }) : progress!.settings())
+          : method === 'folders/list' ? await folders.list(path, signal) : method === 'folders/check' ? await folders.check(path!) : await folders.create(path!, args.name as string);
+      }
     } catch (error) {
-      if (!(error instanceof FolderError)) throw error;
+      if (!(error instanceof FolderError || error instanceof DshCallError)) throw error;
       signal.throwIfAborted();
-      sendJson(res, 200, { type: 'server-response', rpcId, result: { ok: false, error: { code: error.code, message: error.message, details: { path: error.path } } } }); return;
+      sendJson(res, 200, { type: 'server-response', rpcId, result: { ok: false, error: { code: error.code, message: error.message, ...(error instanceof FolderError ? { details: { path: error.path } } : {}) } } }); return;
     }
     signal.throwIfAborted(); freshDevice(device.deviceId);
     sendJson(res, 200, { type: 'server-response', rpcId, result: { ok: true, value } });
@@ -720,7 +738,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       sendJson(res, 200, { items: workspaces.filter(workspace => allowsWorkspace(current.grants.readWorkspaceIds, workspace.id)).map(workspace => ({ id: workspace.id, name: workspace.name, canExecute: allowsWorkspace(current.grants.executeWorkspaceIds, workspace.id) })) }); return;
     }
     if (req.method === 'GET' && url.pathname === '/v1/capabilities') {
-      sendJson(res, 200, { protocolVersion: 1, hostVersion: HOST_VERSION, release: RELEASE_VERSION, hostName: config.hostName, computerName: await (naming ??= computerName()), upstreamVersion: adapter.upstreamVersion, capabilities: { sessions: true, textPrompt: true, cancel: true, liveSnapshots: true, questionSkip: false, fileDownload: false, ...(adapter.phoneCapabilities?.() ?? { attachments: false, questions: false, steer: false, queue: false, rename: false, models: false }), approvals: false, push: false, notifications: !!notifications, ...(options.progress?.() ? { progress: true } : {}), control: controls(freshDevice(device.deviceId)) }, notificationCapabilities: { version: 1, coverage: notifications?.coverage ?? 'degraded', feed: !!notifications, unifiedPush: false, retentionMs: 604800000 } }); return;
+      sendJson(res, 200, { protocolVersion: 1, hostVersion: HOST_VERSION, release: RELEASE_VERSION, hostName: config.hostName, computerName: await (naming ??= computerName()), upstreamVersion: adapter.upstreamVersion, capabilities: { sessions: true, textPrompt: true, cancel: true, liveSnapshots: true, questionSkip: false, fileDownload: false, ...(adapter.phoneCapabilities?.() ?? { attachments: false, questions: false, steer: false, queue: false, rename: false, models: false }), approvals: false, push: false, notifications: !!notifications, ...(options.progress?.() ? { progress: true } : {}), ...(options.dsh?.() ? { presented: true } : {}), control: controls(freshDevice(device.deviceId)) }, notificationCapabilities: { version: 1, coverage: notifications?.coverage ?? 'degraded', feed: !!notifications, unifiedPush: false, retentionMs: 604800000 } }); return;
     }
     if (req.method === 'GET' && url.pathname === '/v1/models') {
       if (!adapter.models) throw new HostError('unavailable');

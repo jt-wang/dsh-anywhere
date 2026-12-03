@@ -1,6 +1,6 @@
 // The app's words in Japanese, translated from the English in strings.ts. DSH Desktop has no Japanese dictionary to follow.
 import { spaceAfter } from './cjk.ts'
-import type { Strings } from './strings.ts'
+import { elapsed, type Strings } from './strings.ts'
 import type { Todo } from './fold.ts'
 import type { ScheduleUnit } from './schedules.ts'
 
@@ -16,7 +16,7 @@ export const JA: Strings = {
     unconfirmed: 'パソコンから変更の保存を確認できませんでした。再送信はしていません。',
     taskFailure: 'DSHは新しいチームタスクの記録を読み取れませんでした。タスクは最後の有効な状態のままです。表示中のモードは保存された設定です。',
   },
-  collapseThink: '思考を折りたたむ', expandThink: '思考を展開',
+  elapsed: (ms) => elapsed(ms, JA), thoughtFor: (text) => `${text}間思考`,
   diagnostics: {
     title: 'ローカル診断', enabled: '診断を記録', interaction: '操作', performance: '画面の応答性能', network: 'リクエストのメタデータ', resources: '電池と温度の状態',
     statusOn: 'オン', statusOff: 'オフ',
@@ -31,7 +31,7 @@ export const JA: Strings = {
   cacheFailed: 'スマートフォンに保存できませんでした。現在の画面は引き続き表示できます。',
   noSavedChats: 'このスマートフォンにはまだチャットが保存されていません。パソコンに接続して読み込んでください。',
   noSavedHistory: 'このチャットはまだ保存されていません。接続して履歴を読み込んでください。',
-  think: '思考', chats: 'チャット', newChat: '新しいチャット', untitled: '新しいチャット', message: 'DSH にメッセージ', send: '送信', sending: '送信中…', sendingSlow: '送信中です。パソコンからまだ応答がありません', delivered: '配信済み', deliveredIdle: '配信済みです。エージェントはまだ作業を始めていません', queued: 'キュー待ち', notSent: '未送信です。タップして再試行',
+  chats: 'チャット', newChat: '新しいチャット', untitled: '新しいチャット', message: 'DSH にメッセージ', send: '送信', sending: '送信中…', sendingSlow: '送信中です。パソコンからまだ応答がありません', delivered: '配信済み', deliveredIdle: '配信済みです。エージェントはまだ作業を始めていません', queued: 'キュー待ち', notSent: '未送信です。タップして再試行',
   privacy: 'プライバシー', tryIt: { entry: 'サンプルデータで試す', banner: 'サンプルデータはこのスマートフォンの中だけにあり、どこにも送信されません。', leave: 'パソコンとペアリング', exit: 'サンプルを終了', computer: 'サンプルのパソコン', model: 'サンプルのモデル', onPhone: 'このスマートフォンのサンプルデータ', noAttach: 'ファイルを添付するには、パソコンとペアリングしてください。', workspace: 'サンプルプロジェクト', fixTitle: '失敗するログインテストを修正', fixAsk: 'ログインテストが失敗します。直してもらえますか？', fixAnswer: 'テストが古いエラーメッセージを待っていました。更新したので、24 件のテストはすべて成功します。', deleteTitle: '古いビルドフォルダを削除', deleteAsk: '古いビルドフォルダを削除してください。', deleteReason: 'フォルダ build/old を削除', deleteAnswer: '完了しました。古いビルドフォルダは削除しました。', deleteRejected: 'わかりました。フォルダはそのままにしました。', nameTitle: 'リリース名を決める', nameAsk: '次のリリースの名前を一緒に考えてください。', nameQuestion: 'どの名前がいいですか？', nameOptions: ['港', '灯り', '草原'], nameAnswer: (name: string) => `いい選択です。リリース名は今後 ${name} です。`, reply: 'これはサンプルの回答です。実際のアプリでは、メッセージはパソコンのエージェントに届き、その回答がここに表示されます。', taskTitle: '依存関係を確認', taskPrompt: '古い依存関係を探して一覧にしてください。', readme: '# サンプルプロジェクト\n\nDSH Anywhere を試すための小さなプロジェクトです。\n' },
   pairAgainOwn: '自分のパソコンの画面に表示されたコードだけをスキャンしてください。新しいペアリングが成功するまで、今のペアリングはそのまま残ります。',
   linkTitle: 'パソコンとペアリング', linkHow: 'パソコンで DSH を開いて DSH Anywhere のペアリングコードを表示し、このスマートフォンでスキャンしてください。',
@@ -166,7 +166,7 @@ export const JA: Strings = {
     'not-found': 'このファイルまたはフォルダはもうありません。', denied: 'パソコンがこの読み取りを許可していません。', 'not-directory': 'これはフォルダではありません。',
     'not-file': 'これは通常のファイルではありません。', 'not-text': 'このファイルはテキストではありません。', 'too-large': 'このファイルは大きすぎてスマートフォンでは表示できません。', outside: 'これはチャットのワークスペースの外を指しています。',
   },
-  terminals: 'ターミナル', terminal: 'ターミナル', newTerminal: '新しいターミナル', terminalsLoading: 'ターミナルを読み込み中…', terminalsError: 'ターミナルを読み込めませんでした。',
+  terminals: 'ターミナル', terminal: 'ターミナル', newTerminal: '新しいターミナル',
   terminalsEmpty: 'このチャットにターミナルはまだありません。', terminalNote: 'コマンドはパソコン上であなたのユーザーとして実行されます。エージェントのサンドボックスや承認は適用されません。',
   terminalState: { running: '実行中', exited: '終了', failed: '失敗' },
   terminalConnecting: '接続中…', terminalReadOnly: '別のウィンドウが入力を使用しています。', takeControl: '操作を引き継ぐ',

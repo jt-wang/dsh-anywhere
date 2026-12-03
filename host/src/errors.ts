@@ -1,5 +1,10 @@
 import { SUPPORTED_DSH_VERSIONS } from './compatibility.ts';
 
+export class DshCallError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) { super(message); this.code = code; }
+}
+
 export const ERROR_DEFINITIONS = {
   unauthorized: { status: 401, message: 'Device authorization or pairing offer is invalid.', retryable: false },
   forbidden: { status: 403, message: 'This operation is not permitted.', retryable: false },

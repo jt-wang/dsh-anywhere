@@ -19,6 +19,11 @@ const ruPlural = (n: number, one: string, few: string, many: string) => { const 
 const RU_UNITS: Record<ScheduleUnit, [string, string, string]> = { day: ['день', 'дня', 'дней'], hour: ['час', 'часа', 'часов'], minute: ['минуту', 'минуты', 'минут'], second: ['секунду', 'секунды', 'секунд'] }
 const ruUnit = (n: number, unit: ScheduleUnit) => `${n} ${ruPlural(n, ...RU_UNITS[unit])}`
 
+export function elapsed(ms: number, t: Pick<Strings, 'jobMinutes' | 'jobSeconds'>): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  return s >= 60 ? t.jobMinutes(Math.floor(s / 60), s % 60) : t.jobSeconds(s)
+}
+
 const EN = {
   team: {
     title: 'Teamwork', hint: 'Let the lead agent coordinate a team. Turning this off does not stop existing agents or delete tasks.',
@@ -27,7 +32,7 @@ const EN = {
     unconfirmed: 'The computer did not confirm saving this change. It was not retried.',
     taskFailure: 'DSH could not read newer team task records. Tasks remain at their last valid state; the mode shown is the saved selection.',
   },
-  collapseThink: 'Collapse thinking', expandThink: 'Expand thinking',
+  elapsed: (ms: number): string => elapsed(ms, EN), thoughtFor: (text: string) => `Thought for ${text}`,
   diagnostics: {
     title: 'Local diagnostics', enabled: 'Record diagnostics', interaction: 'Interactions', performance: 'UI performance', network: 'Request metadata', resources: 'Battery and thermal state',
     statusOn: 'On', statusOff: 'Off',
@@ -42,7 +47,7 @@ const EN = {
   cacheFailed: 'Could not save on this phone. Your current view is still available.',
   noSavedChats: 'No chats saved on this phone yet. Connect to your computer to load them.',
   noSavedHistory: 'This chat is not saved on this phone yet. Connect to load its history.',
-  think: 'Think', chats: 'Chats', newChat: 'New chat', untitled: 'New chat', message: 'Message DSH', send: 'Send', sending: 'Sending…', sendingSlow: 'Still sending. Your computer has not answered yet', delivered: 'Delivered', deliveredIdle: 'Delivered. The agent has not started on it yet', queued: 'Queued', notSent: 'Not sent. Tap to try again',
+  chats: 'Chats', newChat: 'New chat', untitled: 'New chat', message: 'Message DSH', send: 'Send', sending: 'Sending…', sendingSlow: 'Still sending. Your computer has not answered yet', delivered: 'Delivered', deliveredIdle: 'Delivered. The agent has not started on it yet', queued: 'Queued', notSent: 'Not sent. Tap to try again',
   privacy: 'Privacy', tryIt: { entry: 'Try it with sample data', banner: 'Sample data on this phone. Nothing is sent anywhere.', leave: 'Link a computer', exit: 'Leave the sample', computer: 'Sample computer', model: 'Sample model', onPhone: 'Sample data on this phone', noAttach: 'Attaching files needs a linked computer.', workspace: 'sample-project', fixTitle: 'Fix the failing login test', fixAsk: 'The login test fails. Can you fix it?', fixAnswer: 'The test expected the old error message. I updated it, and all 24 tests pass.', deleteTitle: 'Delete the old build folder', deleteAsk: 'Delete the old build folder, please.', deleteReason: 'Delete the folder build/old', deleteAnswer: 'Done. The old build folder is gone.', deleteRejected: 'OK, I left the folder alone.', nameTitle: 'Pick a name for the release', nameAsk: 'Help me name the next release.', nameQuestion: 'Which name do you like?', nameOptions: ['Harbor', 'Lantern', 'Meadow'], nameAnswer: (name: string) => `Good choice. The release is now called ${name}.`, reply: 'This is a sample answer. In the real app, your message goes to the agent on your computer and its answer comes back here.', taskTitle: 'Check dependencies', taskPrompt: 'Look for outdated dependencies and list them.', readme: '# Sample project\n\nA small project for trying DSH Anywhere.\n' },
   pairAgainOwn: 'Only scan the code on your own computer’s screen. This phone stays linked as it is until the new link works.',
   linkTitle: 'Link your computer', linkHow: 'Open DSH on your computer, show the DSH Anywhere pairing code, and scan it with this phone.',
@@ -193,7 +198,7 @@ const EN = {
     'not-file': 'This is not a regular file.', 'not-text': 'This file is not text.', 'too-large': 'This file is too large to show on the phone.', outside: 'This leads outside the chat’s workspace.',
   } as Record<string, string>,
   // The terminal (DSH's user shell: terminal/*). The shell runs as the computer's user, outside the agent's sandbox.
-  terminals: 'Terminals', terminal: 'Terminal', newTerminal: 'New terminal', terminalsLoading: 'Loading terminals…', terminalsError: 'Could not load terminals.',
+  terminals: 'Terminals', terminal: 'Terminal', newTerminal: 'New terminal',
   terminalsEmpty: 'No terminals in this chat yet.', terminalNote: 'Commands run on your computer as your user, without the agent\u2019s sandbox or approvals.',
   terminalState: { running: 'Running', exited: 'Exited', failed: 'Failed' } as Record<'running' | 'exited' | 'failed', string>,
   terminalConnecting: 'Connecting…', terminalReadOnly: 'Another window has the input.', takeControl: 'Take control',
@@ -229,7 +234,7 @@ const RU: Strings = {
     unconfirmed: 'Компьютер не подтвердил сохранение изменения. Повторная отправка не выполнялась.',
     taskFailure: 'DSH не смог прочитать новые записи задач команды. Задачи остаются в последнем корректном состоянии; показан сохранённый режим.',
   },
-  collapseThink: 'Свернуть размышления', expandThink: 'Развернуть размышления',
+  elapsed: (ms) => elapsed(ms, RU), thoughtFor: (text) => `Думал ${text}`,
   diagnostics: {
     title: 'Локальная диагностика', enabled: 'Записывать диагностику', interaction: 'Взаимодействия', performance: 'Отклик интерфейса', network: 'Метаданные запросов', resources: 'Батарея и нагрев',
     statusOn: 'Включено', statusOff: 'Выключено',
@@ -244,7 +249,7 @@ const RU: Strings = {
   cacheFailed: 'Не удалось сохранить на телефоне. Текущий экран остаётся доступен.',
   noSavedChats: 'На телефоне пока нет сохранённых чатов. Подключитесь к компьютеру, чтобы загрузить их.',
   noSavedHistory: 'Этот чат ещё не сохранён на телефоне. Подключитесь, чтобы загрузить историю.',
-  think: 'Думать', chats: 'Чаты', newChat: 'Новый чат', untitled: 'Новый чат', message: 'Сообщение для DSH', send: 'Отправить', sending: 'Отправка…', sendingSlow: 'Всё ещё отправляется. Компьютер пока не ответил', delivered: 'Доставлено', deliveredIdle: 'Доставлено. Агент ещё не приступил', queued: 'В очереди', notSent: 'Не отправлено. Нажмите, чтобы повторить',
+  chats: 'Чаты', newChat: 'Новый чат', untitled: 'Новый чат', message: 'Сообщение для DSH', send: 'Отправить', sending: 'Отправка…', sendingSlow: 'Всё ещё отправляется. Компьютер пока не ответил', delivered: 'Доставлено', deliveredIdle: 'Доставлено. Агент ещё не приступил', queued: 'В очереди', notSent: 'Не отправлено. Нажмите, чтобы повторить',
   privacy: 'Конфиденциальность', tryIt: { entry: 'Попробовать на примере', banner: 'Пример хранится на этом телефоне. Ничего никуда не отправляется.', leave: 'Подключить компьютер', exit: 'Выйти из примера', computer: 'Компьютер-пример', model: 'Модель-пример', onPhone: 'Пример на этом телефоне', noAttach: 'Чтобы прикреплять файлы, подключите компьютер.', workspace: 'пример-проекта', fixTitle: 'Исправить падающий тест входа', fixAsk: 'Тест входа падает. Можешь исправить?', fixAnswer: 'Тест ждал старое сообщение об ошибке. Я обновил его, и все 24 теста проходят.', deleteTitle: 'Удалить старую папку сборки', deleteAsk: 'Удали, пожалуйста, старую папку сборки.', deleteReason: 'Удалить папку build/old', deleteAnswer: 'Готово. Старой папки сборки больше нет.', deleteRejected: 'Хорошо, папку не трогаю.', nameTitle: 'Выбрать название релиза', nameAsk: 'Помоги назвать следующий релиз.', nameQuestion: 'Какое название нравится?', nameOptions: ['Гавань', 'Фонарь', 'Луг'], nameAnswer: (name: string) => `Хороший выбор. Теперь релиз называется ${name}.`, reply: 'Это пример ответа. В настоящем приложении сообщение уходит агенту на вашем компьютере, а его ответ приходит сюда.', taskTitle: 'Проверить зависимости', taskPrompt: 'Найди устаревшие зависимости и перечисли их.', readme: '# Пример проекта\n\nНебольшой проект, чтобы попробовать DSH Anywhere.\n' },
   pairAgainOwn: 'Сканируйте только код на экране вашего собственного компьютера. Телефон остаётся привязанным как есть, пока новая привязка не заработает.',
   linkTitle: 'Подключите компьютер', linkHow: 'Откройте DSH на компьютере, покажите код подключения DSH Anywhere и отсканируйте его этим телефоном.',
@@ -379,7 +384,7 @@ const RU: Strings = {
     'not-found': 'Этого файла или папки больше нет.', denied: 'Компьютер не разрешает это читать.', 'not-directory': 'Это не папка.',
     'not-file': 'Это не обычный файл.', 'not-text': 'Это не текстовый файл.', 'too-large': 'Файл слишком большой, чтобы показать его на телефоне.', outside: 'Это ведёт за пределы рабочей папки чата.',
   },
-  terminals: 'Терминалы', terminal: 'Терминал', newTerminal: 'Новый терминал', terminalsLoading: 'Загрузка терминалов…', terminalsError: 'Не удалось загрузить терминалы.',
+  terminals: 'Терминалы', terminal: 'Терминал', newTerminal: 'Новый терминал',
   terminalsEmpty: 'В этом чате пока нет терминалов.', terminalNote: 'Команды выполняются на компьютере от имени вашего пользователя, без песочницы и подтверждений агента.',
   terminalState: { running: 'Работает', exited: 'Завершён', failed: 'Ошибка' },
   terminalConnecting: 'Подключение…', terminalReadOnly: 'Ввод сейчас у другого окна.', takeControl: 'Взять управление',

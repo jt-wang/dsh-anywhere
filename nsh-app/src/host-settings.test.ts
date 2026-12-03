@@ -2,6 +2,8 @@ import { expect, open, test } from 'nsh/test'
 import { DshError } from './dsh.ts'
 import { accountIdentity, noticeVisible, performCuaAction, readComputerStatus, readHostDomain, readPresetComposition, readPresetSettings, setDefaultPreset, type HostSettingsClient } from './host-settings.ts'
 import { hostSettingsStrings } from './host-settings-strings.ts'
+import { settingsStatusStrings } from './settings-status-strings.ts'
+import { readFailure } from './read-failure.ts'
 
 test('host settings exact preset wire arguments and revision fence; broken or read-only rejected without write', async () => {
   const calls: any[] = []
@@ -46,9 +48,10 @@ test('host settings CUA requires confirmation and sends only real operation argu
 })
 
 test('host settings missing gateway method is distinct from offline, denial and empty', async () => {
-  for (const code of ['network', 'unauthorized', 'gateway/access-denied', 'gateway/method-unavailable']) {
+  for (const [code, reason] of Object.entries({ network: 'offline', timeout: 'offline', 'http/503': 'offline', unauthorized: 'unauthorized', 'http/403': 'forbidden', 'gateway/access-denied': 'forbidden', 'gateway/method-unavailable': 'off', 'http/404': 'off', 'unknown_method': 'off', weird: 'failed' })) {
+    expect(readFailure(new DshError(code, ''))).toBe(reason)
     const c = { async rpc() { throw new DshError(code, '') } } as HostSettingsClient
-    expect(await readHostDomain(c, 'cuaAccess/systemStatus')).toEqual({ kind: code === 'gateway/method-unavailable' ? 'unavailable' : 'failed' })
+    expect(await readHostDomain(c, 'cuaAccess/systemStatus')).toEqual(reason === 'off' ? { kind: 'unavailable', reason } : { kind: 'failed', reason })
   }
 })
 
@@ -75,6 +78,13 @@ test('host settings eight dictionaries, Traditional regions and English fallback
   }
   expect(hostSettingsStrings('zh-HK')).toEqual(hostSettingsStrings('zh-Hant'))
   expect(hostSettingsStrings('de')).toEqual(en)
+  const status = settingsStatusStrings('en')
+  for (const tag of ['zh-CN', 'zh-TW', 'es', 'fr', 'ko', 'ja', 'ru']) {
+    const actual = settingsStatusStrings(tag)
+    expect(Object.keys(actual)).toEqual(Object.keys(status))
+    expect(Object.entries(actual).every(([key, text]) => !!text && text !== status[key as keyof typeof status])).toBe(true)
+  }
+  expect(settingsStatusStrings('de')).toEqual(status)
 })
 
 const fixture = () => open('./host-settings-fixture.tsx', { locale: 'en-US', host: { handlers: { haptic: null } } })
@@ -98,11 +108,117 @@ test('host settings native cards read composition, account decimals, conditional
 test('host settings Windows observations have no invented permission controls; offline clears authority', async () => {
   const app = await fixture()
   await app.press('id:fixture-windows'); await app.press('id:host-settings-read'); await app.waitFor('id:host-windows-status')
-  expect(app.shows('id:host-request-accessibility')).toBe(false)
-  expect(app.texts()).toContain('Desktop locked: Unknown · Capture available: No · Elevated: Yes')
+  expect(app.shows('id:host-allow-accessibility')).toBe(false)
+  expect(app.shows('id:host-allow-screenRecording')).toBe(false)
+  expect(app.texts().join('|')).toContain('Desktop unlocked|Unknown|Window capture|No|Admin rights|Yes')
   await app.press('id:fixture-offline'); await app.press('id:host-settings-read')
   await app.waitUntil(() => !app.shows('id:host-revoke-allowed1'))
-  await app.waitFor('text:Could not read. Check the connection and refresh.')
+  await app.waitFor('text:Can’t reach your computer')
+})
+
+const cuaPage = (mode: string, control = true, application?: string) => open('./host-settings-fixture.tsx', { locale: 'en-US', host: { params: { section: 'cua', mode, control, application }, handlers: { haptic: null } } })
+test('offline account shows only one status card and retries the account read', async () => {
+  const app = await open('./host-settings-fixture.tsx', { locale: 'en-US', host: { params: { section: 'account', mode: 'offline' } } })
+  await app.waitFor('id:account-status')
+  expect(app.texts().filter(t => t === 'Can’t reach your computer' || t === 'Try again')).toEqual(['Can’t reach your computer', 'Try again'])
+  expect(app.texts().some(t => /Could not read|Profile:|Balance:/.test(t))).toBe(false)
+  expect(app.shows('id:host-account')).toBe(false)
+  await app.press('id:fixture-mac'); await app.press('id:account-retry'); await app.waitFor('id:host-profile')
+  expect(app.shows('id:account-status')).toBe(false)
+})
+
+test('an older DSH without account details does not offer a retry or enable action', async () => {
+  const app = await open('./host-settings-fixture.tsx', { locale: 'en-US', host: { params: { section: 'account', mode: 'account-missing' } } })
+  await app.waitFor('text:This computer’s DSH doesn’t offer account details')
+  expect(app.shows('id:host-account')).toBe(false)
+  expect(app.shows('id:account-retry')).toBe(false)
+  expect(app.shows('id:account-enable')).toBe(false)
+})
+
+test('individual Account reads use one short value per failed row and retain the successful balance', async () => {
+  const app = await open('./host-settings-fixture.tsx', { locale: 'en-US', host: { params: { section: 'account', mode: 'account-partial' } } })
+  await app.waitUntil(() => app.texts().filter(t => t === 'Couldn’t load').length === 2)
+  expect(app.texts()).toContain('Balance: USD 1.00000001')
+  expect(app.texts()).toContain('Profile')
+  expect(app.texts()).toContain('Account notices')
+  expect(app.shows('id:account-status')).toBe(false)
+})
+
+test('a missing presets endpoint shows only the unavailable status, with no preset rows', async () => {
+  const app = await open('./host-settings-fixture.tsx', { locale: 'en-US', host: { params: { section: 'presets', mode: 'presets-missing' } } })
+  await app.waitFor('id:presets-status')
+  expect(app.shows('id:host-presets')).toBe(false)
+  expect(app.shows('id:host-composition-basic')).toBe(false)
+  expect(app.shows('id:presets-retry')).toBe(false)
+})
+
+test('three missing CUA endpoints offer one enable action; readback shows both empty app groups', async () => {
+  const app = await cuaPage('off')
+  await app.waitFor('id:cua-status')
+  expect(app.texts().filter(t => t === 'Computer use is off on your computer').length).toBe(1)
+  expect(app.texts().some(t => /Could not read|Always allowed|Not allowed|Allowed applications|Blocked applications/.test(t))).toBe(false)
+  await app.press('id:cua-enable'); await app.waitFor('id:host-cua')
+  expect(app.texts().join('\n')).toContain('"method":"pluginManager/setBundleEnabled","args":{"name":"@deepseek-ai/dsh-cua-bundle","enabled":true}')
+  expect(app.texts()).toContain('No apps yet. The first time a task needs an app, your computer asks you.')
+  expect(app.texts()).toContain('No blocked apps.')
+  expect(app.shows('id:cua-status')).toBe(false)
+  expect(app.shows('id:host-allow-screenRecording')).toBe(false)
+  expect(app.texts()).toContain('Allowed')
+})
+test('both macOS permission choices and Turn on PTC still require explicit confirmation', async () => {
+  const app = await cuaPage('permissions')
+  const calls = () => app.texts().join('\n')
+  const macFooter = 'Changes here happen on your computer. macOS asks you there to confirm.'
+  for (const [permission, method] of [['accessibility', 'requestPermission'], ['screenRecording', 'openSettings']]) {
+    await app.press(`id:host-allow-${permission}`)
+    await app.waitFor('id:action-requestPermission'); await app.waitFor('id:action-openSettings')
+    expect(app.shows('id:host-confirmation')).toBe(false)
+    await app.press(`id:action-${method}`); await app.waitFor('id:host-confirmation')
+    expect(app.texts().filter(t => t === macFooter).length).toBe(2)
+    expect(calls().includes(`cuaAccess/${method}`)).toBe(false)
+    await app.press('id:host-confirm'); await app.waitFor('id:host-cua')
+    expect(calls()).toContain(`"method":"cuaAccess/${method}","args":{"permission":"${permission}","locale":"en-US"}`)
+  }
+  await app.press('id:host-enable-ptc'); await app.waitFor('id:host-confirmation')
+  expect(app.texts()).toContain('Changes here happen on your computer.')
+  expect(app.texts().filter(t => t === macFooter).length).toBe(1)
+  expect(calls().includes('cuaAccess/enablePersistentPtc')).toBe(false)
+  await app.press('id:host-confirm'); await app.waitFor('text:On')
+  expect(app.shows('id:host-enable-ptc')).toBe(false)
+  expect(calls()).toContain('"method":"cuaAccess/enablePersistentPtc","args":{}')
+})
+test('offline computer use offers one retry and recovers without writing', async () => {
+  const app = await cuaPage('offline')
+  await app.waitFor('text:Can’t reach your computer')
+  expect(app.texts().filter(t => t === 'Try again').length).toBe(1)
+  await app.press('id:fixture-mac'); await app.press('id:cua-retry'); await app.waitFor('id:host-revoke-allowed1')
+  expect(app.shows('id:cua-status')).toBe(false)
+})
+test('forbidden computer use explains that settings cannot be opened and offers no action', async () => {
+  const app = await cuaPage('forbidden', false)
+  await app.waitFor('id:cua-status')
+  expect(app.texts()).toContain('This phone can read chats but can’t open your computer’s settings. To manage them from a phone, pair one that may run tasks.')
+  expect(app.shows('id:cua-enable')).toBe(false)
+  expect(app.shows('id:cua-retry')).toBe(false)
+  expect(app.shows('id:host-cua')).toBe(false)
+})
+test('a view-only phone cannot enable Computer use; restart-required only checks again', async () => {
+  const reader = await cuaPage('off', false)
+  await reader.waitFor('text:Turn it on in DSH Desktop under Plugins. This phone can only view.')
+  expect(reader.shows('id:cua-enable')).toBe(false)
+  const app = await cuaPage('off', true, 'restart-required')
+  await app.press('id:cua-enable'); await app.waitFor('text:Check again')
+  expect(app.texts()).toContain('Computer use is on. Restart DSH Desktop on your computer to finish, then check again.')
+  await app.press('id:cua-retry'); await app.waitFor('id:cua-enable')
+  expect(app.texts().join('\n').split('pluginManager/setBundleEnabled').length).toBe(2)
+})
+test('lost CUA readback discards stale rows and never replays the confirmed action', async () => {
+  const app = await cuaPage('disconnect-after-write')
+  await app.press('id:host-revoke-allowed1'); await app.press('id:host-confirm'); await app.waitFor('id:cua-status')
+  expect(app.shows('id:host-cua')).toBe(false)
+  expect(app.texts().filter(t => t === hostSettingsStrings('en').uncertain).length).toBe(1)
+  await app.press('id:fixture-mac'); await app.press('id:cua-retry'); await app.waitFor('id:host-cua')
+  expect(app.texts().join('\n').split('"method":"cuaAccess/revoke"').length).toBe(2)
 })
 
 test('host settings lost preset acknowledgement is not replayed and must refresh before another write', async () => {

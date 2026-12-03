@@ -83,10 +83,10 @@ export function DropdownButton(props: { label: string; onPress: () => void; test
 
 const ICON_SLOP = 6
 /** Compact visual controls retain a 48 dp touch target through their 6 dp hit slop. */
-export function IconButton(props: { name: IconName; label: string; onPress: (e?: PressEvent) => void; onPressDown?: () => void; onPressUp?: () => void; onTouchStart?: () => void; onTouchEnd?: () => void; onTouchCancel?: () => void; testID?: string; size?: IconSize; class?: string; iconClass?: string }) {
+export function IconButton(props: { name: IconName; label: string; onPress: (e?: PressEvent) => void; onPressDown?: (e?: PressEvent) => void; onLayout?: (e: { bounds: Bounds }) => void; onPressUp?: () => void; onTouchStart?: () => void; onTouchEnd?: () => void; onTouchCancel?: () => void; testID?: string; size?: IconSize; class?: string; iconClass?: string }) {
   return (
     <View role="button" accessibilityLabel={props.label} testID={props.testID} onPress={props.onPress} onPressDown={props.onPressDown} onPressUp={props.onPressUp}
-      onTouchStart={props.onTouchStart} onTouchEnd={props.onTouchEnd} onTouchCancel={props.onTouchCancel} hitSlop={ICON_SLOP}
+      onTouchStart={props.onTouchStart} onTouchEnd={props.onTouchEnd} onTouchCancel={props.onTouchCancel} onLayout={props.onLayout} hitSlop={ICON_SLOP}
       class={`w-[36px] h-[36px] rounded-full items-center justify-center active:bg-secondary ${props.class ?? ''}`}>
       <Icon name={props.name} size={props.size ?? 20} class={props.iconClass ?? 'tint-foreground'} />
     </View>
@@ -185,26 +185,38 @@ export function ActionSheetHost() {
   )
 }
 
-/** The header button that opens `open`'s `HeaderMenu`: spread `props` on its `IconButton` and give `outside` to
- * `HeaderMenu`'s `onPressOutside`. The menu's press outside closes it as a finger goes down on the button too (the
- * menu hangs from a 1 px anchor, so the button is outside it), so holding the button closes the menu; that finger
- * then does nothing as it lifts, and the next one opens the menu however soon it comes. One finger on the button runs
- * from the first of its touch start and press down (iOS sends the press down first, Android and headless the touch
- * start) to the first of its touch end, press up and touch cancel; its `onPress` comes after that, and the press
- * outside within it or, headless, after the `onPress`. Each finger starts afresh, so a tap outside or a cancelled
- * press leaves nothing for the next one, and an activation without a finger (an assistive technology's, a bare
- * `onPress`) toggles. */
+/** A finger on ⋯ starts at the first touch start or press down and ends at touch end, press up or cancel.
+ * A press down closes an open menu and consumes that finger's press. An outside event that closes the menu
+ * while the finger is down consumes the press too. On Android the outside event travels on the touch stream
+ * and can arrive after lift, so ignore events within ⋯'s frame and hit slop, measured from its own presses
+ * and layout. An activation without a finger toggles the menu. */
 export function menuButton(open: Signal<boolean>) {
-  let down = false // a finger is on the button
-  let closing = false // the press outside of the finger on the button, or the one that just left it, closed the menu
-  const begin = () => { if (!down) { down = true; closing = false } }
+  let origin: Point | undefined, size: Bounds['size'] | undefined
+  let down = false, closing = false
+  const recordOrigin = (e?: PressEvent) => {
+    if (e?.pagePosition && e.position) origin = { x: e.pagePosition.x - e.position.x, y: e.pagePosition.y - e.position.y }
+  }
+  const begin = (e?: PressEvent) => {
+    if (!down) { down = true; closing = false }
+    recordOrigin(e)
+  }
   const end = () => { down = false }
   return {
-    outside: () => { if (open()) { open.set(false); closing = true } },
+    outside: (e?: { pagePosition: Point }) => {
+      const p = e?.pagePosition
+      if (p && origin && size && p.x >= origin.x - ICON_SLOP && p.x <= origin.x + size.width + ICON_SLOP &&
+          p.y >= origin.y - ICON_SLOP && p.y <= origin.y + size.height + ICON_SLOP) return
+      if (open()) { open.set(false); closing = true }
+    },
     props: {
-      onTouchStart: begin, onPressDown: begin,
-      onTouchEnd: end, onPressUp: end, onTouchCancel: end,
+      onLayout: (e: { bounds: Bounds }) => { size = e.bounds.size },
+      onTouchStart: begin, onTouchEnd: end, onPressUp: end, onTouchCancel: end,
+      onPressDown: (e?: PressEvent) => {
+        begin(e)
+        if (open()) { open.set(false); closing = true }
+      },
       onPress: (e?: PressEvent) => {
+        recordOrigin(e)
         const consumed = !!e && closing
         closing = false
         if (!consumed) open.set(!open())

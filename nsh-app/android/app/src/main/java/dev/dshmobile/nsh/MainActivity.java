@@ -18,6 +18,7 @@ public final class MainActivity extends Activity {
     private Notify notify;
     private Diagnostics diagnostics;
     private Voice voice;
+    private Presented presented;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -58,6 +59,8 @@ public final class MainActivity extends Activity {
         link.attach(app); // the link to the owner's computer (`link.*`)
         files = new Files(this, link);
         files.attach(app); // a file for a message (`files.pick`)
+        presented = new Presented(this);
+        presented.attach(app);
         voice = new Voice(this);
         voice.attach(app); // foreground microphone capture (`voice.*`)
         Haptics.attach(this, app); // the phone's feedback (`haptic`)
@@ -133,6 +136,7 @@ public final class MainActivity extends Activity {
         super.onRequestPermissionsResult(request, permissions, results);
         if (voice != null) voice.permissionResult(request);
         if (notify != null) notify.permissionResult(request);
+        if (presented != null) presented.permissionResult(request);
     }
 
     private static String pairText(android.content.Intent intent) {

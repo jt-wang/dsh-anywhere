@@ -2,6 +2,8 @@ import { cleanup, effect, locale, signal, Text, View } from 'nsh'
 import { Input } from 'nsh/base'
 import { DshError, type Dsh } from './dsh.ts'
 import { appActive, connection, dsh } from './state.ts'
+import { readFailure, type ReadFailure } from './read-failure.ts'
+import { Reading, SettingsFailure } from './settings-status.tsx'
 import { language } from './strings.ts'
 import { desktopSettingsStrings } from './desktop-settings-strings.ts'
 import { providerSettingsStrings } from './provider-settings-strings.ts'
@@ -148,33 +150,39 @@ function AddProvider(p: { namespace: SettingsNamespace; taken: string[]; client:
 
 /** Computer settings › Models (computer-settings.tsx); no session picker changes. */
 /** `auto`: the Models page of Computer settings: read at once, no open or close button (the page's title names it). */
-export function ProviderSettings(props: { client?: () => Dsh; auto?: boolean } = {}) {
+export function ProviderSettings(props: { client?: () => Dsh; auto?: boolean; control?: () => boolean } = {}) {
   const client = props.client ?? dsh, open = signal(!!props.auto), adding = signal(false), busy = signal(false), message = signal(''), snapshot = signal<ProviderSnapshot | undefined>(undefined)
+  const failure = signal<ReadFailure | undefined>(undefined)
+  const writable = () => props.control?.() !== false && snapshot()?.configuration.writable === true && !busy()
   let alive = true, generation = 0
   cleanup(() => { alive = false; generation++ })
   const load = async () => {
     const current = ++generation
-    busy.set(true); message.set('')
+    busy.set(true); message.set(''); failure.set(undefined)
     try { const value = await readProviders(client()); if (alive && generation === current) snapshot.set(value) }
-    catch { if (alive && generation === current) message.set(common().failed) }
+    catch (e) { if (alive && generation === current) { if (snapshot()) message.set(common().failed); else failure.set(readFailure(e)) } }
     finally { if (alive && generation === current) busy.set(false) }
   }
   // Reconnect/foreground gets a fresh authority snapshot. Never replays writes.
-  effect(() => { if (open() && connection() === 'online' && appActive()) void load() })
+  effect(() => { if (open() && appActive() && (connection() === 'online' || props.auto && generation === 0)) void load() })
   const custom = () => snapshot()?.configuration.namespaces.find(ns => snapshot()?.rows.some(row => row.settingsNs === ns.ns && row.settingsPath[0] === 'providers') && providerChoices(ns, ['providers', '\u0000probe', 'api']).length > 0 && providerSchema(ns, ['providers', '\u0000probe', 'models']))
   return <View testID="provider-settings" class="gap-2 pt-5">
     <If when={!props.auto}>
-      <Text class="px-2 text-muted-foreground text-[13px] font-medium">{w().title}</Text>
+      <View class="px-2"><Text class="text-muted-foreground text-[13px] font-medium">{w().title}</Text></View>
       <Action id="provider-settings-open" label={open() ? common().refresh : w().open} disabled={busy()} press={() => { open.set(true); void load() }} />
     </If>
     <If when={open()}>
+      <If when={failure()}><SettingsFailure feature="models" reason={failure()!} retry={() => void load()} /></If>
+      <If when={!snapshot() && !failure()}><Reading testID="models-loading" /></If>
+      <If when={snapshot()}>
       <Text class="text-muted-foreground text-[13px]">{w().hint}</Text>
       <If when={busy()}><Text class="text-muted-foreground text-[13px]">{common().loading}</Text></If>
       <If when={message()}><Text class="text-destructive text-[13px]">{message()}</Text></If>
       <If when={snapshot() && !snapshot()?.configuration.writable}><Text class="text-muted-foreground text-[13px]">{common().readOnly}</Text></If>
-      <Each of={snapshot()?.rows ?? []} key={row => `${row.provider}:${row.namespace?.revision}:${row.credential?.configured}:${row.credential?.masked ?? ''}`}>{row => <ProviderCard row={row()} client={client} writable={snapshot()?.configuration.writable === true && !busy()} refresh={load} />}</Each>
-      <If when={custom() && !adding()}><Action id="provider-add" label={w().add} disabled={busy() || !snapshot()?.configuration.writable} press={() => adding.set(true)} /></If>
-      <If when={adding() && custom()}><AddProvider namespace={custom()!} taken={snapshot()?.rows.map(r => r.provider) ?? []} client={client} writable={snapshot()?.configuration.writable === true && !busy()} done={async () => { adding.set(false); await load() }} /><Action id="provider-add-cancel" label={w().cancel} press={() => adding.set(false)} /></If>
+      <Each of={snapshot()?.rows ?? []} key={row => `${row.provider}:${row.namespace?.revision}:${row.credential?.configured}:${row.credential?.masked ?? ''}`}>{row => <ProviderCard row={row()} client={client} writable={writable()} refresh={load} />}</Each>
+      <If when={custom() && !adding()}><Action id="provider-add" label={w().add} disabled={!writable()} press={() => adding.set(true)} /></If>
+      <If when={adding() && custom()}><AddProvider namespace={custom()!} taken={snapshot()?.rows.map(r => r.provider) ?? []} client={client} writable={writable()} done={async () => { adding.set(false); await load() }} /><Action id="provider-add-cancel" label={w().cancel} press={() => adding.set(false)} /></If>
+      </If>
       <If when={!props.auto}><Action id="provider-settings-close" label={common().close} press={() => { generation++; adding.set(false); open.set(false); snapshot.set(undefined) }} /></If>
     </If>
   </View>

@@ -207,7 +207,7 @@ function App() {
             <SessionsScreen onOpen={openSession} selected={visible} newChat={newChat} onNewChatClosed={() => newChat.set(false)} />
           </View>
           <If when={tab() === 'progress'}><ProgressScreen onProject={(p) => nav.push({ name: 'project', id: p.id, title: p.title })} onOpen={openJob} /></If>
-          <HeaderMenu open={menu} onPressOutside={tracing ? () => { note('outside'); more.outside() } : more.outside} onClose={() => menu.set(false)} actions={[{ id: 'schedules', label: S.schedules, icon: 'clock' }, { id: 'settings', label: S.settings, icon: 'sliders' }]}
+          <HeaderMenu open={menu} onPressOutside={tracing ? (e) => { note('outside'); more.outside(e) } : more.outside} onClose={() => menu.set(false)} actions={[{ id: 'schedules', label: S.schedules, icon: 'clock' }, { id: 'settings', label: S.settings, icon: 'sliders' }]}
             onChoose={(id) => { if (id === 'schedules') nav.push({ name: 'schedules' }); else if (id === 'settings') { diagnostics.record('interaction', 'ui.action', { action: 'settings' }); nav.push({ name: 'settings' }) } }} />
           {tracing ? <Text testID="menu-trace" class="absolute bottom-0 left-0 w-[1px] h-[1px] text-[1px]" style={{ pointerEvents: 'none' }}>{trace()}</Text> : null}
         </View>
@@ -226,7 +226,7 @@ function App() {
           <IconButton name="more" label={S.more} testID="chat-more" class={connectionDotShown() || activityButtonShown(activity!) ? 'ios:ml-[12px]' : undefined} {...chatMore.props} />
         </View>}>
         <View class="flex-1">
-          <ChatScreen sessionId={route.session.sessionId} isCurrent={() => nav.routes().at(-1) === route} child={route.child} {...(route.at ? { at: route.at } : {})} activity={activity} where={route.session.project && route.session.cwd ? { title: route.session.project, path: route.session.cwd } : undefined} onTitle={(t) => { if (!route.child) setTitles({ [route.session.sessionId]: t }) }}
+          <ChatScreen sessionId={route.session.sessionId} onComputer={() => nav.push({ name: 'computer' })} isCurrent={() => nav.routes().at(-1) === route} child={route.child} {...(route.at ? { at: route.at } : {})} activity={activity} where={route.session.project && route.session.cwd ? { title: route.session.project, path: route.session.cwd } : undefined} onTitle={(t) => { if (!route.child) setTitles({ [route.session.sessionId]: t }) }}
             onOpenChild={(c) => nav.push({ name: 'chat', session: { ...route.session, sessionId: c.id, title: c.name, running: c.running }, child: { parentSessionId: route.session.sessionId, subagent: c } })} />
           <If when={notice()}><Text testID="chat-notice" class="absolute top-2 left-4 right-4 rounded-[10px] bg-popover border border-border px-3 py-2 text-foreground text-[13px] shadow-md">{notice()}</Text></If>
           <HeaderMenu open={chatMenu} onPressOutside={chatMore.outside} onClose={() => chatMenu.set(false)}

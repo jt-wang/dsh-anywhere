@@ -7,10 +7,15 @@ import { request as httpRequest } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
+import { DshCallError } from './errors.ts';
 import type { UiModules } from './ui-modules.ts';
+
+export { DshCallError } from './errors.ts';
 
 export interface DshUpstream { origin: string; loginUrl: string | undefined }
 export interface DshRelay {
+  call(method: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+  readBytes(res: ServerResponse, rpcId: string, scope: { workspaceFileScopeId: string; path: string }, signal: AbortSignal): Promise<void>;
   /** Answers a request whose URL is already stripped of any prefix and credential; false when it is not relayed.
    * `changed` hears each change of the computer's settings or plugins the request asks for (`phoneChange`). */
   serve(req: IncomingMessage, res: ServerResponse, url: URL, changed?: (change: PhoneChange) => void): boolean;
@@ -122,19 +127,25 @@ export function createDshRelay(options: DshRelayOptions): DshRelay {
   const session = (): Promise<string> => (cookie ? Promise.resolve(cookie) : signIn());
 
   /** One call of DSH's protocol made by the companion itself, signed in as the relay is. */
-  function call(method: string, args: Record<string, unknown>): Promise<unknown> {
+  function call(method: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     const send = (value: string, retry: boolean): Promise<unknown> => new Promise((resolve, reject) => {
       const target = new URL(options.upstream().origin);
       const body = Buffer.from(JSON.stringify({ type: 'client-request', rpcId: `companion-${Date.now()}`, method, payload: { args } }));
-      const req = httpRequest({ host: target.hostname, port: target.port, path: `/api/${method}`, method: 'POST', timeout: 5000,
+      const req = httpRequest({ host: target.hostname, port: target.port, path: `/api/${method}`, method: 'POST', timeout: 5000, signal,
         headers: { host: target.host, cookie: value, 'content-type': 'application/json', 'content-length': String(body.length) } }, up => {
         if (up.statusCode === 401 && retry) { up.resume(); cookie = undefined; signIn().then(next => send(next, false)).then(resolve, reject); return; }
         const chunks: Buffer[] = [];
         up.on('data', chunk => chunks.push(chunk));
         up.on('end', () => {
-          try { const result = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.result; if (result?.ok === true) resolve(result.value); else reject(new Error(String(result?.error?.code ?? up.statusCode))); }
+          try {
+            const result = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.result;
+            if (result?.ok === true) resolve(result.value);
+            else if (typeof result?.error?.code === 'string') reject(new DshCallError(result.error.code, result.error.message ?? result.error.code));
+            else reject(new Error(String(up.statusCode)));
+          }
           catch (error) { reject(error); }
         });
+        up.on('error', reject);
       });
       req.on('timeout', () => req.destroy(new Error('timeout')));
       req.on('error', reject); req.end(body);
@@ -142,17 +153,17 @@ export function createDshRelay(options: DshRelayOptions): DshRelay {
     return session().then(value => send(value, true));
   }
 
-  function forward(req: IncomingMessage, res: ServerResponse, body: Buffer, path: string, retry: boolean, value: string, done?: (ok: boolean) => void) {
+  function forward(req: Pick<IncomingMessage, 'method' | 'headers'>, res: ServerResponse, body: Buffer, path: string, retry: boolean, value: string, done?: (ok: boolean) => void, signal?: AbortSignal) {
     const target = new URL(options.upstream().origin);
     const headers: Record<string, string> = { host: target.host, cookie: value };
     for (const name of ['content-type', 'accept', 'accept-encoding', 'x-file-name']) {
       const header = req.headers[name]; if (typeof header === 'string') headers[name] = header;
     }
     if (body.length) headers['content-length'] = String(body.length);
-    const upstream = httpRequest({ host: target.hostname, port: target.port, path, method: req.method, headers }, up => {
+    const upstream = httpRequest({ host: target.hostname, port: target.port, path, method: req.method, headers, signal }, up => {
       if (up.statusCode === 401 && retry) {
         up.resume(); cookie = undefined;
-        signIn().then(next => forward(req, res, body, path, false, next, done), () => { res.writeHead(502); res.end(); done?.(false); });
+        signIn().then(next => forward(req, res, body, path, false, next, done, signal), () => { res.writeHead(502); res.end(); done?.(false); });
         return;
       }
       const out: Record<string, string | string[]> = {};
@@ -188,6 +199,12 @@ export function createDshRelay(options: DshRelayOptions): DshRelay {
   const wss = new WebSocketServer({ noServer: true });
   const upstreams = new Set<WebSocket>();
   return {
+    call,
+    async readBytes(res, rpcId, scope, signal) {
+      const method = 'workspaceFiles/readBytes';
+      const body = Buffer.from(JSON.stringify({ type: 'client-request', rpcId, method, payload: { args: { ...scope, options: {} } } }));
+      forward({ method: 'POST', headers: { 'content-type': 'application/json' } }, res, body, `/api/${method}`, true, await session(), undefined, signal);
+    },
     serve(req, res, url, changed) {
       if (req.method === 'GET' && options.ui && (url.pathname === '/ui/root.pub' || url.pathname === '/ui/package')) { serveUi(url, res); return true; }
       if (!url.pathname.startsWith('/api/') || url.pathname === MUX_PATH) return false;

@@ -17,6 +17,21 @@ class Workflow(unittest.TestCase):
     def setUp(self):
         self.workflow = yaml.safe_load((ROOT/'.github/workflows/testflight.yml').read_text())
 
+    def test_line_height_patch_reaches_platform_builds(self):
+        for name in ('testflight.yml', 'android-release.yml', 'devices.yml', 'ci.yml'):
+            workflow = yaml.safe_load((ROOT/'.github/workflows'/name).read_text())
+            for job in workflow['jobs'].values():
+                for step in job.get('steps', []):
+                    script = step.get('run', '')
+                    if 'nsh-number-pad.patch' not in script:
+                        continue
+                    with self.subTest(workflow=name, step=step.get('name')):
+                        self.assertIn('apply', script)
+                        self.assertIn('nsh-line-height.patch', script)
+                        self.assertLess(script.index('nsh-line-height.patch'), script.index('cargo build'))
+        ci = (ROOT/'.github/workflows/ci.yml').read_text()
+        self.assertIn("hashFiles('nsh-app/nsh-number-pad.patch', 'nsh-app/ios/nsh-line-height.patch')", ci)
+
     def test_dispatch_gate_executes_and_rejects_wrong_workflow_sha(self):
         step = self.workflow['jobs']['gate']['steps'][-1]
         env = {**os.environ, 'GITHUB_REPOSITORY':'jt-wang/dsh-anywhere',
@@ -133,7 +148,7 @@ elif name=='cargo':
                 if failure:self.assertFalse(cargo)
                 else:
                     applied=[i for i,e in enumerate(commands) if e[0]=='git' and 'apply' in e and '--check' not in e]
-                    self.assertEqual([Path(commands[i][-1]).name for i in applied],['nsh-window-tap.patch','nsh-number-pad.patch'])
+                    self.assertEqual([Path(commands[i][-1]).name for i in applied],['nsh-window-tap.patch','nsh-number-pad.patch','nsh-line-height.patch'])
                     self.assertTrue(cargo)
                     self.assertLess(max(applied),min(cargo))
                     self.assertTrue((d/'dsh-runtime.json').is_file())

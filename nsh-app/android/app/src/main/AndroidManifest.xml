@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Notifications when an answer is ready or the agent asks (Notify), and the service that keeps watching a running
          chat while the app is away (Watching). -->
@@ -38,6 +39,10 @@
         </activity>
         <provider android:name=".DiagnosticExport" android:authorities="${applicationId}.diagnostics"
             android:exported="false" android:grantUriPermissions="true" />
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.presented"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/presented_paths" />
+        </provider>
         <service android:name=".Watching" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the link to the owner's computer while an agent works there, to tell the owner when its answer is ready or it asks a question." />

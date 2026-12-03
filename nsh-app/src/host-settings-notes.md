@@ -4,6 +4,8 @@
 
 ## Official alignment checked
 
+Computer use and Voice input in Computer settings use DSH Desktop’s own bundle switch, not a phone-side toggle (`@deepseek-ai/dsh-plugin-manager` 0.2.2-rc.5, `lib/typert.host.js`; see `plugins.ts`). An unclaimed read endpoint offers activation only to a phone with control. Activation never requests OS consent or starts a model download. The page reads the domain again before showing controls; restarting DSH, when required, stays on the computer.
+
 Read `.amp/in/orb-backup/settings-inventory.md` §§3.1, 6.4, 8, 10 and `.dev/dsh-official-alignment.md` (release notes, optional experimental catalog and public plans/Discussions check). The latter records no complete authoritative future roadmap; community requests are not commitments. Extend the existing official owners, not a parallel preset, account, notification or permission store.
 
 Exact installed source root: `.amp/in/orb-backup/teamwork/runtime/node_modules/@deepseek-ai/`, **0.2.2-rc.5**:

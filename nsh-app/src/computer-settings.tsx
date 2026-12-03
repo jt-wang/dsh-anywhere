@@ -10,6 +10,7 @@ import { chooseAction, haptic, Icon, type IconName } from './ui.tsx'
 import { confirmDanger } from './danger.tsx'
 import { fill, reasonOf, pluginStrings } from './plugins-strings.ts'
 import { computerStrings, DSH_LANGUAGES, type ComputerWords } from './computer-settings-strings.ts'
+import { settingsStatusStrings } from './settings-status-strings.ts'
 import { BUILT_IN, current, GENERAL, nsOf, pluginForms, SELF, SELF_ACTIONS_FROM, selfActionsSafe, updateTarget, valueAt, type ComputerStore, type FieldSpec, type VersionList } from './computer-settings.ts'
 import { settingFields, type Json, type SettingsNamespace } from './desktop-settings.ts'
 import { outcomeOf, type Change } from './plugins.ts'
@@ -20,6 +21,7 @@ import { WorkspaceSettings } from './workspace-settings.tsx'
 import { SpeechSettings } from './speech-settings.tsx'
 import { CapabilitySettings } from './capability-settings.tsx'
 import type { Dsh } from './dsh.ts'
+import { connection } from './state.ts'
 
 const lang = () => (language() === 'system' ? locale() : language())
 const W = () => computerStrings(lang())
@@ -60,10 +62,10 @@ function GroupRow(props: { id: string; icon: IconName; title: string; sub: () =>
 export function LoadState(props: { store: ComputerStore }) {
   const s = props.store, kind = () => s.config().kind
   return <>
-    <If when={kind() === 'loading'}><Text testID="computer-loading" class="px-2 pt-5 text-muted-foreground text-[15px]">{W().loading}</Text></If>
+    <If when={kind() === 'loading'}><View class="px-2 pt-5"><Text testID="computer-loading" class="text-muted-foreground text-[15px]">{W().loading}</Text></View></If>
     <If when={kind() === 'failed' || kind() === 'unsupported' || kind() === 'forbidden'}>
       <View testID={`computer-${kind()}`} class="mt-5 rounded-[14px] bg-card border border-border px-[14px] py-3 gap-3">
-        <Text class="text-foreground text-[15px] leading-[21px]">{kind() === 'unsupported' ? W().unsupported : kind() === 'forbidden' ? W().readOnly : W().failed}</Text>
+        <Text class="text-foreground text-[15px] leading-[21px]">{kind() === 'unsupported' ? W().unsupported : kind() === 'forbidden' ? settingsStatusStrings(lang()).forbiddenBody : W().failed}</Text>
         <If when={kind() === 'failed'}>
           <View role="button" testID="computer-retry" onPress={() => s.ensure()} class="self-start rounded-full bg-primary px-4 h-[36px] justify-center active:opacity-80"><Text class="text-primary-foreground text-[14px] font-medium">{W().retry}</Text></View>
         </If>
@@ -266,7 +268,7 @@ function OtherPage(props: { store: ComputerStore }) {
   const s = props.store
   const forms = () => { const c = s.config(); return pluginForms(c.kind === 'ready' ? c.value : undefined) }
   return <>
-    <Text class="px-2 pt-3 text-muted-foreground text-[13px] leading-[18px]">{W().otherHint}</Text>
+    <View class="px-2 pt-3"><Text class="text-muted-foreground text-[13px] leading-[18px]">{W().otherHint}</Text></View>
     <Each of={forms()} key={n => n.ns}>{n => {
       const fields = () => settingFields(n()).filter(x => !x.add && !x.secret && x.path.length > 0)
       return <>
@@ -285,20 +287,22 @@ export function ComputerPage(props: { id: ComputerPageId; store: ComputerStore }
   const s = props.store
   s.ensure()
   const client = () => s.client() as Dsh
-  const view = (children: JSX.Element) => <View style={{ pointerEvents: s.control() ? 'auto' : 'none' }} class={s.control() ? '' : 'opacity-60'}>{children}</View>
+  const ownRead = props.id !== 'general' && props.id !== 'subagent' && props.id !== 'loop' && props.id !== 'shell' && props.id !== 'other'
+  const pluginControl = () => s.control() && s.config().kind !== 'forbidden'
   return (
     <Scroll testID={`computer-page-${props.id}`} class="flex-1 bg-background" contentClass="px-4 pb-10" keyboardDismissMode="interactive">
-      <If when={props.id !== 'plugins'}><LoadState store={s} /></If>
-      <If when={s.config().kind === 'ready' || props.id === 'plugins'}>
+      <If when={!ownRead}><LoadState store={s} /></If>
+      <If when={ownRead || s.config().kind === 'ready'}>
         {props.id === 'general' ? <GeneralPage store={s} />
           : props.id === 'subagent' || props.id === 'loop' || props.id === 'shell' ? <BuiltInPage store={s} id={props.id} />
-          : props.id === 'web' ? <><BuiltInPage store={s} id="web" />{view(<CapabilitySettings client={client} auto />)}</>
+          : props.id === 'web' ? <CapabilitySettings client={client} control={pluginControl} auto><BuiltInPage store={s} id="web" /></CapabilitySettings>
           : props.id === 'other' ? <OtherPage store={s} />
           : props.id === 'plugins' ? <PluginsPage store={s} embedded />
-          : props.id === 'models' ? view(<ProviderSettings client={client} auto />)
-          : props.id === 'workspaces' ? view(<WorkspaceSettings client={client} auto />)
-          : props.id === 'voice' ? <View class="pt-5">{view(<SpeechSettings client={client} />)}</View>
-          : view(<HostSettings client={client} section={props.id === 'presets' ? 'presets' : props.id === 'cua' ? 'cua' : props.id === 'account' ? 'account' : 'inventory'} />)}
+          : props.id === 'models' ? <ProviderSettings client={client} control={pluginControl} auto />
+          : props.id === 'workspaces' ? <WorkspaceSettings client={client} control={pluginControl} auto />
+          : props.id === 'voice' ? <View class="pt-5"><SpeechSettings client={client} control={pluginControl} readBundles={s.readBundles} /></View>
+          : props.id === 'cua' ? <HostSettings client={client} section="cua" control={pluginControl} readBundles={s.readBundles} />
+          : <HostSettings client={client} control={pluginControl} online={() => connection() !== 'offline'} section={props.id === 'presets' ? 'presets' : props.id === 'account' ? 'account' : 'inventory'} />}
       </If>
     </Scroll>
   )
@@ -319,7 +323,7 @@ export function ComputerSettingsPage(props: { store: ComputerStore; onOpen: (id:
     <Scroll testID="computer-settings" class="flex-1 bg-background" contentClass="px-4 pb-10">
       <LoadState store={s} />
       <If when={ready()}>
-        <Text testID="computer-intro" class="px-2 pt-3 text-muted-foreground text-[13px] leading-[18px]">{fill(W().intro, { computer: s.info()?.name || W().rowValue })}</Text>
+        <View class="px-2 pt-3"><Text testID="computer-intro" class="text-muted-foreground text-[13px] leading-[18px]">{fill(W().intro, { computer: s.info()?.name || W().rowValue })}</Text></View>
         <Label text={W().sectionDesktop} />
         <Group>
           <GroupRow id="general" icon="sliders" first title={W().general} sub={general} onPress={() => props.onOpen('general')} />
@@ -349,7 +353,7 @@ export function ComputerSettingsPage(props: { store: ComputerStore; onOpen: (id:
 
 /** DSH Anywhere as DSH lists it (pluginManager/listBundles), the one bundle the plugin list leaves out. */
 const selfOf = (s: ComputerStore) => { const b = s.bundles(); return b.kind === 'ready' ? b.value.find(x => x.name === SELF) : undefined }
-const Note = (p: { id: string; text: string }) => <If when={p.text}><Text testID={p.id} class="px-2 pt-2 text-foreground text-[13px] leading-[18px]">{p.text}</Text></If>
+const Note = (p: { id: string; text: string }) => <If when={p.text}><View class="px-2 pt-2"><Text testID={p.id} class="text-foreground text-[13px] leading-[18px]">{p.text}</Text></View></If>
 
 /** The DSH Anywhere group: its version and, when DSH lists a newer stable, compatible release from the registry it came
  * from, the update. Updating only interrupts phones for a moment (they reconnect once the new version runs, and DSH keeps
@@ -441,14 +445,14 @@ export function DangerZone(props: { store: ComputerStore }) {
   )
   return <If when={self()}>
     <If when={!selfActionsSafe(self()?.version)}>
-      <Text testID="self-on-computer" class="px-2 pt-6 text-muted-foreground text-[12px] leading-[16px]">{fill(W().selfOnComputer, { version: self()?.version ?? '', from: SELF_ACTIONS_FROM })}</Text>
+      <View class="px-2 pt-6"><Text testID="self-on-computer" class="text-muted-foreground text-[12px] leading-[16px]">{fill(W().selfOnComputer, { version: self()?.version ?? '', from: SELF_ACTIONS_FROM })}</Text></View>
     </If>
     <If when={selfActionsSafe(self()?.version)}>
       <View testID="danger-zone" class="pt-6"><Group>
         <Action id="off" first title={W().offRow} press={() => void run('off')} />
         <If when={self()?.removable}><Action id="uninstall" title={W().uninstallRow} press={() => void run('uninstall')} /></If>
       </Group></View>
-      <Text testID="danger-footer" class="px-2 pt-[6px] text-muted-foreground text-[12px] leading-[16px]">{W().dangerFooter}</Text>
+      <View class="px-2 pt-[6px]"><Text testID="danger-footer" class="text-muted-foreground text-[12px] leading-[16px]">{W().dangerFooter}</Text></View>
     </If>
     <Note id="danger-note" text={note()} />
   </If>

@@ -1,6 +1,6 @@
 // The app's words in Spanish: neutral international Spanish addressing the person as tú, translated from the English in
 // strings.ts. Desktop has only en and zh dictionaries, so none of this comes from Desktop.
-import type { Strings } from './strings.ts'
+import { elapsed, type Strings } from './strings.ts'
 import type { Todo } from './fold.ts'
 import type { ScheduleUnit } from './schedules.ts'
 
@@ -23,7 +23,7 @@ export const ES: Strings = {
     unconfirmed: 'El ordenador no confirmó que se guardara el cambio. No se volvió a enviar.',
     taskFailure: 'DSH no pudo leer los registros más recientes de tareas del equipo. Las tareas conservan su último estado válido; se muestra el modo guardado.',
   },
-  collapseThink: 'Contraer razonamiento', expandThink: 'Expandir razonamiento',
+  elapsed: (ms) => elapsed(ms, ES), thoughtFor: (text) => `Pensó durante ${text}`,
   diagnostics: {
     title: 'Diagnóstico local', enabled: 'Registrar diagnóstico', interaction: 'Interacciones', performance: 'Rendimiento de la interfaz', network: 'Metadatos de solicitudes', resources: 'Batería y temperatura',
     statusOn: 'Activado', statusOff: 'Desactivado',
@@ -38,7 +38,7 @@ export const ES: Strings = {
   cacheFailed: 'No se pudo guardar en este teléfono. Puedes seguir viendo la pantalla actual.',
   noSavedChats: 'Aún no hay chats guardados en este teléfono. Conecta tu computadora para cargarlos.',
   noSavedHistory: 'Este chat aún no está guardado en el teléfono. Conecta para cargar el historial.',
-  think: 'Pensar', chats: 'Chats', newChat: 'Nuevo chat', untitled: 'Nuevo chat', message: 'Mensaje para DSH', send: 'Enviar', sending: 'Enviando…', sendingSlow: 'Aún enviando. Tu computadora no ha respondido todavía', delivered: 'Entregado', deliveredIdle: 'Entregado. El agente aún no ha empezado', queued: 'En cola', notSent: 'No enviado. Toca para reintentar',
+  chats: 'Chats', newChat: 'Nuevo chat', untitled: 'Nuevo chat', message: 'Mensaje para DSH', send: 'Enviar', sending: 'Enviando…', sendingSlow: 'Aún enviando. Tu computadora no ha respondido todavía', delivered: 'Entregado', deliveredIdle: 'Entregado. El agente aún no ha empezado', queued: 'En cola', notSent: 'No enviado. Toca para reintentar',
   privacy: 'Privacidad', tryIt: { entry: 'Probar con datos de ejemplo', banner: 'Datos de ejemplo en este teléfono. No se envía nada a ningún sitio.', leave: 'Vincular una computadora', exit: 'Salir del ejemplo', computer: 'Computadora de ejemplo', model: 'Modelo de ejemplo', onPhone: 'Datos de ejemplo en este teléfono', noAttach: 'Para adjuntar archivos, vincula una computadora.', workspace: 'proyecto-de-ejemplo', fixTitle: 'Arreglar la prueba de inicio de sesión', fixAsk: 'La prueba de inicio de sesión falla. ¿Puedes arreglarla?', fixAnswer: 'La prueba esperaba el mensaje de error antiguo. La actualicé y pasan las 24 pruebas.', deleteTitle: 'Borrar la carpeta de compilación antigua', deleteAsk: 'Borra la carpeta de compilación antigua, por favor.', deleteReason: 'Borrar la carpeta build/old', deleteAnswer: 'Listo. La carpeta de compilación antigua ya no está.', deleteRejected: 'De acuerdo, no toqué la carpeta.', nameTitle: 'Elegir un nombre para la versión', nameAsk: 'Ayúdame a nombrar la próxima versión.', nameQuestion: '¿Qué nombre te gusta?', nameOptions: ['Puerto', 'Farol', 'Pradera'], nameAnswer: (name: string) => `Buena elección. La versión ahora se llama ${name}.`, reply: 'Esta es una respuesta de ejemplo. En la app real, tu mensaje va al agente de tu computadora y su respuesta vuelve aquí.', taskTitle: 'Revisar dependencias', taskPrompt: 'Busca dependencias desactualizadas y enuméralas.', readme: '# Proyecto de ejemplo\n\nUn proyecto pequeño para probar DSH Anywhere.\n' },
   pairAgainOwn: 'Escanea solo el código que aparece en la pantalla de tu propia computadora. Este teléfono sigue vinculado como está hasta que el nuevo vínculo funcione.',
   linkTitle: 'Vincula tu computadora', linkHow: 'Abre DSH en tu computadora, muestra el código de vinculación de DSH Anywhere y escanéalo con este teléfono.',
@@ -173,7 +173,7 @@ export const ES: Strings = {
     'not-found': 'Este archivo o carpeta ya no existe.', denied: 'La computadora no permite leer esto.', 'not-directory': 'Esto no es una carpeta.',
     'not-file': 'Esto no es un archivo normal.', 'not-text': 'Este archivo no es de texto.', 'too-large': 'Este archivo es demasiado grande para mostrarlo en el teléfono.', outside: 'Esto lleva fuera del espacio de trabajo del chat.',
   },
-  terminals: 'Terminales', terminal: 'Terminal', newTerminal: 'Nueva terminal', terminalsLoading: 'Cargando terminales…', terminalsError: 'No se pudieron cargar las terminales.',
+  terminals: 'Terminales', terminal: 'Terminal', newTerminal: 'Nueva terminal',
   terminalsEmpty: 'Este chat aún no tiene terminales.', terminalNote: 'Los comandos se ejecutan en tu computadora con tu usuario, sin el sandbox ni las aprobaciones del agente.',
   terminalState: { running: 'En ejecución', exited: 'Finalizada', failed: 'Fallida' },
   terminalConnecting: 'Conectando…', terminalReadOnly: 'Otra ventana tiene la entrada.', takeControl: 'Tomar el control',

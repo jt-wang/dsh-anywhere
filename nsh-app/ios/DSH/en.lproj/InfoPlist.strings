@@ -1,3 +1,4 @@
+"NSPhotoLibraryAddUsageDescription" = "Save images from your chat to Photos when you choose Save to Photos.";
 "NSCameraUsageDescription" = "The camera reads the pairing code on the computer’s screen.";
 "NSLocalNetworkUsageDescription" = "On the same Wi-Fi, the phone reaches your computer directly instead of through a relay.";
 "NSMicrophoneUsageDescription" = "Record speech to transcribe on your linked computer and insert into your draft. Nothing is sent to the chat automatically.";

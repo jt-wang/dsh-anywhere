@@ -1,12 +1,13 @@
 // rc.5 owners: dsh-web and experimental-client-ui-cot-translation. Settings only; never execute a capability.
 import type { Dsh } from './dsh.ts'
+import { readFailure, type ReadFailure } from './read-failure.ts'
 import { readDesktopSettings, saveDesktopSetting, settingFields, type DesktopConfiguration, type SettingsNamespace } from './desktop-settings.ts'
 
 export type Localized = string | Record<string, string>
 export interface WebProvider { id: string; title?: string; description?: Localized }
 export interface WebCatalog { search: WebProvider[]; fetch: WebProvider[] }
 export interface TranslationLimits { preferences: { provider: string; targetLanguage: string }; maxTextChars: number; availableProviders: string[] }
-export type CapabilityRead<T> = { status: 'ready'; value: T } | { status: 'failed' }
+export type CapabilityRead<T> = { status: 'ready'; value: T } | { status: 'failed'; reason: ReadFailure }
 export interface CapabilitySnapshot { configuration: DesktopConfiguration; web: CapabilityRead<WebCatalog>; translation: CapabilityRead<TranslationLimits> }
 // Dsh currently exposes rpc/stream but no event subscription API. Do not invent a web/follow or $events filter.
 export const capabilityRefreshBoundary = 'foreground-reconnect-explicit' as const
@@ -23,7 +24,7 @@ export function capabilityText(value: Localized | undefined, locale: string): st
 }
 export async function readCapabilities(client: Dsh): Promise<CapabilitySnapshot> {
   const read = async <T>(method: string): Promise<CapabilityRead<T>> => {
-    try { return { status: 'ready', value: await client.rpc<T>(method, {}) } } catch { return { status: 'failed' } }
+    try { return { status: 'ready', value: await client.rpc<T>(method, {}) } } catch (e) { return { status: 'failed', reason: readFailure(e) } }
   }
   const [configuration, web, translation] = await Promise.all([readDesktopSettings(client), read<WebCatalog>('web/listProviders'), read<TranslationLimits>('cotTranslation/limits')])
   return { configuration, web, translation }

@@ -49,6 +49,81 @@ async function setup(t: TestContext) {
   return { dsh, base, pair, post, host, owner: pair({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] }) };
 }
 
+test('presented files use the event coordinates, including on a read-only phone', async t => {
+  const { dsh, base, pair } = await setup(t);
+  const reader = pair({ readWorkspaceIds: ['*'], executeWorkspaceIds: [] });
+  const scoped = pair({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: ['alpha'] });
+  const coords = { sessionId: 'synthetic-session', seq: 8, index: 1 };
+  const call = (method: string, args: Record<string, unknown> = coords, token = reader) => fetch(`${base}/dsh/companion/${method}`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'r', method, payload: { args } }),
+  });
+  const path = '/synthetic/figure.png';
+  const data = { turn: 1, callId: 'call', files: [{ path: '/synthetic/other' }, { path, description: 'Figure' }] };
+  const events = (seq: number, type: string, data: unknown) => dsh.answers.set('session/events', () => ({ records: [{ event: { seq, type, data } }] }));
+  const type = 'deliverables/presented';
+  events(8, type, data);
+  dsh.answers.set('workspaceFiles/stat', () => ({ absolutePath: path, bytes: 3, version: 'v' }));
+  const form = new FormData();
+  form.set('metadata', JSON.stringify({ type: 'server-response', rpcId: 'r', result: { ok: true, value: { data: null } }, attachments: [{ part: 'file', path: ['data'] }] }));
+  form.set('file', new Blob([new Uint8Array([0, 128, 255])]), 'file');
+  const multipart = new Response(form);
+  const expectedBytes = await multipart.clone().bytes();
+  dsh.answers.set('workspaceFiles/readBytes', () => multipart.clone());
+  const capabilities = await fetch(`${base}/v1/capabilities`, { headers: { authorization: `Bearer ${reader}` } });
+  assert.equal((await capabilities.json()).capabilities.presented, true);
+  assert.deepEqual(await (await call('presented/stat')).json(), { type: 'server-response', rpcId: 'r', result: { ok: true, value: { name: 'figure.png', bytes: 3, version: 'v', description: 'Figure' } } });
+  const read = await call('presented/read');
+  assert.equal(read.status, 200);
+  assert.equal(read.headers.get('content-type'), multipart.headers.get('content-type'));
+  assert.deepEqual(await read.bytes(), expectedBytes);
+  const scope = { workspaceFileScopeId: coords.sessionId, path };
+  assert.deepEqual(dsh.calls.filter(c => c.method.startsWith('workspaceFiles/')), [
+    { method: 'workspaceFiles/stat', args: scope }, { method: 'workspaceFiles/readBytes', args: { ...scope, options: {} } },
+  ]);
+  dsh.calls.length = 0;
+  const firstPath = '/synthetic/first.png';
+  events(8, type, { ...data, callId: ' ', files: [{ path: firstPath }, { path: 42 }, { path }] });
+  for (const index of [0, 2]) {
+    const sibling = await call('presented/read', { ...coords, index });
+    assert.equal(sibling.status, 200);
+    assert.deepEqual(await sibling.bytes(), expectedBytes);
+  }
+  const malformed = await call('presented/read', coords);
+  assert.equal(malformed.status, 200);
+  assert.equal((await malformed.json()).result.error.code, 'presented/not-found');
+  assert.deepEqual(dsh.calls.filter(c => c.method.startsWith('workspaceFiles/')), [
+    { method: 'workspaceFiles/readBytes', args: { ...scope, path: firstPath, options: {} } },
+    { method: 'workspaceFiles/readBytes', args: { ...scope, options: {} } },
+  ]);
+  events(8, type, data);
+  for (const [method, upstream, code] of [['presented/stat', 'workspaceFiles/stat', 'workspace-file/not-found'], ['presented/read', 'workspaceFiles/readBytes', 'workspace-file/too-large']]) {
+    dsh.answers.set(upstream, () => { throw new Error(code); });
+    const res = await call(method);
+    assert.equal(res.status, 200);
+    const body = await res.json(); assert.equal(body.rpcId, 'r'); assert.equal(body.result.ok, false); assert.equal(body.result.error.code, code);
+  }
+  dsh.calls.length = 0;
+  for (const method of ['presented/stat', 'presented/read']) {
+    assert.equal((await call(method, coords, scoped)).status, 403);
+    for (const invalid of [{ path }, { index: -1 }, { seq: 1.5 }, { index: 0.5 }, { seq: '8' }, { index: 2 ** 53 }, { sessionId: 'x'.repeat(129) }, { seq: undefined }]) {
+      assert.equal((await call(method, { ...coords, ...invalid })).status, 400);
+    }
+  }
+  assert.deepEqual(dsh.calls, []);
+  for (const [seq, eventType, eventData, index] of [
+    [7, type, data, 1], [8, 'user/message', { ...data, text: path }, 1], [8, type, data, 2],
+    [8, type, { ...data, callId: '' }, 1], [8, type, { ...data, turn: 0 }, 1], [8, type, { ...data, files: {} }, 0],
+    [8, type, { ...data, files: [{ path: '  ' }] }, 0], [8, type, { ...data, files: [{ path, description: 7 }] }, 0],
+  ] as const) {
+    events(seq, eventType, eventData);
+    const res = await call('presented/read', { ...coords, index });
+    assert.equal(res.status, 200); assert.equal((await res.json()).result.error.code, 'presented/not-found');
+  }
+  assert.ok(dsh.calls.every(c => c.method === 'session/events'));
+  assert.deepEqual(dsh.calls[0]?.args, { request: { address: { kind: 'session', sessionId: coords.sessionId }, throughSeq: 8, maxMessages: 1 } });
+});
+
 test('the owner\'s phone reaches DSH: one sign-in, DSH\'s Host and session cookie, nothing of the phone\'s own', async t => {
   const { dsh, post, owner } = await setup(t);
   const first = await post('/api/session/list', owner, { cookie: 'phone=1' });

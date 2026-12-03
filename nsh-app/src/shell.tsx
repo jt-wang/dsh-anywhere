@@ -3,8 +3,10 @@
 // agent's sandbox and approvals, and the list says so.
 import { cleanup, colorScheme, effect, fontScale, keyboardFrame, safeAreaInsets, signal, Text, untracked, View, WebView, type JSX, type WebViewRef } from 'nsh'
 import { appActive, dsh, pollForeground } from './state.ts'
-import { readable, S } from './strings.ts'
+import { S } from './strings.ts'
 import { ConnectionBar } from './status.tsx'
+import { readFailure, type ReadFailure } from './read-failure.ts'
+import { Reading, ReadFailureCard, statusWords } from './settings-status.tsx'
 import type { TerminalInfo } from './terminal.ts'
 import { PageChannel, readPageMessage, terminalPage, type BarKey } from './terminal-page.ts'
 import { newTerminalId, TerminalSession, withCtrl, type TerminalPhase } from './terminals.ts'
@@ -14,24 +16,23 @@ export type TerminalTarget = { id: string; create: boolean }
 
 export function TerminalsPage(props: { sessionId: string; onOpen: (target: TerminalTarget, title?: string) => void }) {
   const list = signal<TerminalInfo[] | undefined>(undefined)
-  const error = signal('')
+  const failure = signal<ReadFailure | undefined>(undefined)
   const load = async () => {
-    try { const v = await dsh().rpc('terminal/list', { sessionId: props.sessionId }); list.set(Array.isArray(v) ? v : []); error.set('') } catch (e) { error.set(readable(e)) }
+    try { const v = await dsh().rpc('terminal/list', { sessionId: props.sessionId }); list.set(Array.isArray(v) ? v : []); failure.set(undefined) }
+    catch (e) { if (!list()) failure.set(readFailure(e)) }
   }
   pollForeground(load)
   return (
     <View class="flex-1 bg-background">
       <ConnectionBar />
       <View class="px-4 pt-2 pb-8 gap-3 flex-1">
-        <Text class="px-1 text-muted-foreground text-[13px] leading-[18px]" testID="terminal-note">{S.terminalNote}</Text>
-        <If when={error()}>
-          <View class="rounded-[10px] bg-secondary px-3 py-2 gap-2 flex-row items-center">
-            <Text class="flex-1 text-muted-foreground text-[13px] leading-[18px]">{`${S.terminalsError} ${error()}`}</Text>
-            <View role="button" testID="terminals-retry" onPress={() => { error.set(''); load() }} hitSlop={8} class="active:opacity-60"><Text class="text-foreground text-[13px] font-medium">{S.retry}</Text></View>
-          </View>
-        </If>
-        <If when={list()} else={<If when={!error()}><Text class="px-1 text-muted-foreground text-[15px]">{S.terminalsLoading}</Text></If>}>
-          <If when={list()!.length} else={<Text class="px-1 text-muted-foreground text-[15px]" testID="terminals-empty">{S.terminalsEmpty}</Text>}>
+        <If when={list()} else={
+          <If when={failure()} else={<Reading testID="terminals-loading" />}>
+            <ReadFailureCard testID="terminals-status" name={statusWords().terminalsName} reason={failure()!} forbiddenBody={statusWords().terminalsForbiddenBody} retryId="terminals-retry" retry={() => { failure.set(undefined); void load() }} />
+          </If>
+        }>
+          <View class="px-1"><Text class="text-muted-foreground text-[13px] leading-[18px]" testID="terminal-note">{S.terminalNote}</Text></View>
+          <If when={list()!.length} else={<View class="px-1"><Text class="text-muted-foreground text-[15px]" testID="terminals-empty">{S.terminalsEmpty}</Text></View>}>
             <View class="rounded-[14px] bg-card border border-border overflow-hidden">
               <Each of={list()!} key={(t) => t.id}>{(t) => (
                 <View role="button" testID={`terminal-${t().id}`} onPress={() => props.onOpen({ id: t().id, create: false }, t().title)}
@@ -46,11 +47,11 @@ export function TerminalsPage(props: { sessionId: string; onOpen: (target: Termi
               )}</Each>
             </View>
           </If>
+          <View role="button" testID="new-terminal" onPress={() => { haptic('press'); props.onOpen({ id: newTerminalId(), create: true }) }} accessibilityLabel={S.newTerminal}
+            class="self-start rounded-full bg-primary px-4 h-[40px] items-center justify-center active:opacity-80">
+            <Text class="text-primary-foreground text-[15px] font-medium">{S.newTerminal}</Text>
+          </View>
         </If>
-        <View role="button" testID="new-terminal" onPress={() => { haptic('press'); props.onOpen({ id: newTerminalId(), create: true }) }} accessibilityLabel={S.newTerminal}
-          class="self-start rounded-full bg-primary px-4 h-[40px] items-center justify-center active:opacity-80">
-          <Text class="text-primary-foreground text-[15px] font-medium">{S.newTerminal}</Text>
-        </View>
       </View>
     </View>
   )
@@ -154,7 +155,11 @@ export function TerminalView(props: {
         </View>
       </If>
       {props.screen}
-      <If when={props.notice()}><Text class="absolute top-2 left-4 right-4 rounded-[10px] bg-popover border border-border px-3 py-2 text-foreground text-[13px] shadow-md">{props.notice()}</Text></If>
+      <If when={props.notice()}>
+        <View class="absolute top-2 left-4 right-4 rounded-[10px] bg-popover border border-border px-3 py-2 shadow-md">
+          <Text class="text-foreground text-[13px]">{props.notice()}</Text>
+        </View>
+      </If>
       <View class="flex-row gap-[6px] px-2 pt-[6px] border-t border-border bg-background" style={{ paddingBottom: 6 + (keyboardFrame().height > 0 ? 0 : safeAreaInsets()().bottom) }}>
         {KEYS.map((k) => (
           <View role="button" testID={`key-${k.key}`} accessibilityLabel={k.label()} onPress={() => props.onKey(k.key)}

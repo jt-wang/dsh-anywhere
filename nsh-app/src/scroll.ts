@@ -7,3 +7,8 @@ export const PADDING = 12 + 4
 
 /** `turn` is the height from the sent message to the end of the chat (-1 with none sent), `viewport` the list's. */
 export const followsEnd = (turn: number, viewport: number) => turn >= 0 && viewport > 0 && turn <= viewport - PADDING
+
+export const END_SLACK = 24
+
+export const showLatest = ({ offset, viewport, content }: { offset: number; viewport: number; content: number }) =>
+  viewport > 0 && content > viewport && offset + viewport < content - END_SLACK

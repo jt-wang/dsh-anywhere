@@ -9,8 +9,9 @@ import subprocess
 import sys
 
 PIN = '33512ba2268774f5a8904e1532aabe37b2f2a65f'
-# The iOS host's window taps, and whole-number pads for whole-number fields (both platforms' builds apply the latter).
-PATCHES = (Path(__file__).with_name('nsh-window-tap.patch'), Path(__file__).parent.with_name('nsh-number-pad.patch'))
+# iOS header taps and explicit text line heights, plus both platforms' whole-number pads.
+PATCHES = (Path(__file__).with_name('nsh-window-tap.patch'), Path(__file__).parent.with_name('nsh-number-pad.patch'),
+           Path(__file__).with_name('nsh-line-height.patch'))
 SECRETS = ('APPLE_TEAM_ID', 'IOS_DISTRIBUTION_P12_BASE64', 'IOS_DISTRIBUTION_P12_PASSWORD',
            'IOS_PROVISION_PROFILE_BASE64', 'ASC_KEY_ID', 'ASC_ISSUER_ID', 'ASC_PRIVATE_KEY_P8')
 

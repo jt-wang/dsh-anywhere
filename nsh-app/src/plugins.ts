@@ -8,6 +8,7 @@ import { pluginStrings } from './plugins-strings.ts'
 
 /** Voice input: DSH's speech API and the SenseVoice model behind it come with this bundle. */
 export const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
+export const CUA_BUNDLE = '@deepseek-ai/dsh-cua-bundle'
 /** DSH Desktop's "Extensions" group, in its order. */
 /** DSH Anywhere's own bundle: it carries every phone's link, so it is never an ordinary row with a switch here; Computer
  * settings' danger zone turns it off, updates or removes it, after two confirmations. */
@@ -60,7 +61,7 @@ const exact = (v: Localized | undefined, lang: string) => {
 const english = (v: Localized | undefined) => (typeof v === 'string' ? v : v?.en)
 /** The phone's names for DSH's official bundles, for a language DSH lacks or a bundle whose metadata DSH couldn't read. */
 const OFFICIAL: Record<string, 'cua' | 'voice' | 'review' | 'market'> = {
-  '@deepseek-ai/dsh-cua-bundle': 'cua', [VOICE_BUNDLE]: 'voice',
+  [CUA_BUNDLE]: 'cua', [VOICE_BUNDLE]: 'voice',
   '@deepseek-ai/dsh-experimental-auto-review': 'review', '@deepseek-ai/dsh-experimental-plugin-market-bundle': 'market',
 }
 const known = (b: Bundle, lang: string) => { const k = OFFICIAL[b.name]; return k ? pluginStrings(lang).known[k] : undefined }
@@ -87,10 +88,11 @@ export async function setBundle(client: Pick<Dsh, 'rpc'>, b: Bundle, enabled: bo
   return outcomeOf(change)
 }
 
-/** Turns voice input on: finds DSH's voice bundle and selects it. `missing` when this DSH has none to offer. */
-export async function enableVoice(client: Pick<Dsh, 'rpc'>): Promise<Outcome | { kind: 'missing' }> {
-  const b = (await listBundles(client)).find((x) => x.name === VOICE_BUNDLE)
+/** Find the computer's own bundle and select it, or report that this installation has none. */
+export async function enableBundle(client: Pick<Dsh, 'rpc'>, name: string): Promise<Outcome | { kind: 'missing' }> {
+  const b = (await listBundles(client)).find((x) => x.name === name)
   if (!b) return { kind: 'missing' }
   if (b.enabled && !b.error) return { kind: 'applied' }
   return setBundle(client, b, true)
 }
+export const enableVoice = (client: Pick<Dsh, 'rpc'>) => enableBundle(client, VOICE_BUNDLE)

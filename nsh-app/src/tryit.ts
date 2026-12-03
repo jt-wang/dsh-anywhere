@@ -3,6 +3,8 @@
 // runs as it does when linked, on sample chats. Nothing here opens a socket or makes a request, and nothing is kept: the
 // sample starts over each time.
 import type { SocketLike } from './dsh.ts'
+import { bytesOf } from './attach.ts'
+import { png } from './fixtures/presented/sample.ts'
 import { S } from './strings.ts'
 
 export const TRY_ORIGIN = 'http://try-it.invalid/dsh'
@@ -46,13 +48,17 @@ export function tryComputer(): { fetch: typeof fetch; socket: (url: string) => S
   const add = (id: string, title: string, updatedAt: number, running: boolean, records: unknown[], turn: number) => chats.set(id, { id, title, updatedAt, running, blank: false, records, turn })
 
   const hour = 3_600_000
-  add('try-fix', t.fixTitle, now - hour, false, [
+  const imageName = 'test-image.png', files = [{ path: `${PATH}/${imageName}` }]
+  const fixRecords = [
     user('u-fix', t.fixAsk, now - hour - 60_000), ev('turn/start', { turn: 1 }, now - hour - 59_000),
     call('c-read', 'read', { file_path: 'src/login.test.ts' }, 1, now - hour - 50_000), result('c-read', now - hour - 49_000),
     call('c-edit', 'edit', { file_path: 'src/login.test.ts' }, 1, now - hour - 40_000), result('c-edit', now - hour - 39_000),
     call('c-test', 'bash', { command: 'npm test' }, 1, now - hour - 30_000), result('c-test', now - hour - 10_000),
-    answerOf('a-fix', t.fixAnswer, 1, now - hour), turnEnd(1, now - hour),
-  ], 1)
+    call('c-present', 'present', { files }, 1, now - hour - 1_000),
+  ]
+  const delivery = ev('deliverables/presented', { turn: 1, callId: 'c-present', files }, now - hour - 1_000)
+  fixRecords.push(delivery, result('c-present', now - hour - 1_000), answerOf('a-fix', t.fixAnswer, 1, now - hour), turnEnd(1, now - hour))
+  add('try-fix', t.fixTitle, now - hour, false, fixRecords, 1)
   add('try-delete', t.deleteTitle, now - 120_000, true, [
     ev('turn/start', { turn: 1 }, now - 180_000), user('u-delete', t.deleteAsk, now - 179_000),
     call('c-delete', 'bash', { command: 'rm -rf build/old' }, 1, now - 120_000),
@@ -147,9 +153,18 @@ export function tryComputer(): { fetch: typeof fetch; socket: (url: string) => S
   }
 
   const fetcher = (async (url: string, init?: RequestInit) => {
-    if (url.endsWith('/v1/capabilities')) return respond({ computerName: t.computer, hostVersion: '', upstreamVersion: '' })
+    if (url.endsWith('/v1/capabilities')) return respond({ computerName: t.computer, hostVersion: '', upstreamVersion: '', capabilities: { presented: true } })
     const method = String(url).replace(/^.*?\/(api|companion)\//, '')
     const args = JSON.parse(String(init?.body ?? '{}'))?.payload?.args ?? {}
+    if (method === 'presented/stat' || method === 'presented/read') {
+      if (args.index !== 0 || args.seq !== delivery.event.seq || !chats.get(args.sessionId)?.records.includes(delivery)) {
+        return respond({ result: { ok: false, error: { code: 'presented/not-found' } } })
+      }
+      const data = bytesOf(png)
+      if (method === 'presented/stat') return respond({ result: { ok: true, value: { name: imageName, bytes: data.length, version: 'sample-1' } } })
+      const meta = JSON.stringify({ result: { ok: true, value: { data: null } }, attachments: [{ path: ['data'], part: 'file' }] })
+      return new Response(new Blob([`--b\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n${meta}\r\n--b\r\nContent-Disposition: form-data; name="file"; filename="${imageName}"\r\nContent-Type: application/octet-stream\r\n\r\n`, data, '\r\n--b--\r\n']), { headers: { 'content-type': 'multipart/form-data; boundary=b' } })
+    }
     return respond({ result: { ok: true, value: rpc(method, args) } })
   }) as unknown as typeof fetch
 

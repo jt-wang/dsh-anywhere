@@ -1,6 +1,6 @@
 // The app's words in Korean, translated from the English in strings.ts (Desktop has no Korean dictionary to follow).
 // Sentences are polite (합니다체, requests in -하세요); labels are noun forms. A blank whose word varies takes no particle that depends on its last sound.
-import type { Strings } from './strings.ts'
+import { elapsed, type Strings } from './strings.ts'
 import type { Todo } from './fold.ts'
 import type { ScheduleUnit } from './schedules.ts'
 
@@ -18,7 +18,7 @@ export const KO: Strings = {
     unconfirmed: '컴퓨터에서 변경 사항 저장을 확인하지 못했습니다. 다시 전송하지 않았습니다.',
     taskFailure: 'DSH가 새 팀 작업 기록을 읽지 못했습니다. 작업은 마지막 유효 상태로 유지되며 표시된 모드는 저장된 설정입니다.',
   },
-  collapseThink: '사고 과정 접기', expandThink: '사고 과정 펼치기',
+  elapsed: (ms) => elapsed(ms, KO), thoughtFor: (text) => `${text} 동안 생각함`,
   diagnostics: {
     title: '로컬 진단', enabled: '진단 기록', interaction: '상호 작용', performance: '화면 응답 성능', network: '요청 메타데이터', resources: '배터리 및 온도 상태',
     statusOn: '켜짐', statusOff: '꺼짐',
@@ -33,7 +33,7 @@ export const KO: Strings = {
   cacheFailed: '휴대폰에 저장하지 못했습니다. 현재 화면은 계속 볼 수 있습니다.',
   noSavedChats: '휴대폰에 저장된 채팅이 없습니다. 컴퓨터에 연결하여 불러오세요.',
   noSavedHistory: '아직 저장되지 않은 채팅입니다. 연결하여 기록을 불러오세요.',
-  think: '생각', chats: '채팅', newChat: '새 채팅', untitled: '새 채팅', message: 'DSH에 메시지 보내기', send: '보내기', sending: '보내는 중…', sendingSlow: '아직 보내는 중입니다. 컴퓨터가 아직 응답하지 않았습니다', delivered: '전달됨', deliveredIdle: '전달됨. 에이전트가 아직 시작하지 않았습니다', queued: '대기 중', notSent: '보내지 못했습니다. 탭하여 다시 시도하세요',
+  chats: '채팅', newChat: '새 채팅', untitled: '새 채팅', message: 'DSH에 메시지 보내기', send: '보내기', sending: '보내는 중…', sendingSlow: '아직 보내는 중입니다. 컴퓨터가 아직 응답하지 않았습니다', delivered: '전달됨', deliveredIdle: '전달됨. 에이전트가 아직 시작하지 않았습니다', queued: '대기 중', notSent: '보내지 못했습니다. 탭하여 다시 시도하세요',
   privacy: '개인정보 보호', tryIt: { entry: '샘플 데이터로 사용해 보기', banner: '샘플 데이터는 이 휴대폰에만 있으며 어디로도 전송되지 않습니다.', leave: '컴퓨터 연결', exit: '샘플 나가기', computer: '샘플 컴퓨터', model: '샘플 모델', onPhone: '이 휴대폰의 샘플 데이터', noAttach: '파일을 첨부하려면 컴퓨터를 연결하세요.', workspace: '샘플-프로젝트', fixTitle: '실패하는 로그인 테스트 수정', fixAsk: '로그인 테스트가 실패해요. 고쳐 줄 수 있나요?', fixAnswer: '테스트가 예전 오류 메시지를 기다리고 있었습니다. 수정했고 테스트 24개가 모두 통과합니다.', deleteTitle: '오래된 빌드 폴더 삭제', deleteAsk: '오래된 빌드 폴더를 삭제해 주세요.', deleteReason: 'build/old 폴더 삭제', deleteAnswer: '완료했습니다. 오래된 빌드 폴더를 삭제했습니다.', deleteRejected: '알겠습니다. 폴더는 그대로 두었습니다.', nameTitle: '릴리스 이름 정하기', nameAsk: '다음 릴리스 이름을 함께 정해 주세요.', nameQuestion: '어떤 이름이 좋으세요?', nameOptions: ['항구', '등불', '초원'], nameAnswer: (name: string) => `좋은 선택입니다. 이제 릴리스 이름은 ${name}입니다.`, reply: '샘플 답변입니다. 실제 앱에서는 메시지가 컴퓨터의 에이전트로 전달되고 그 답변이 여기에 표시됩니다.', taskTitle: '의존성 확인', taskPrompt: '오래된 의존성을 찾아 목록으로 알려 주세요.', readme: '# 샘플 프로젝트\n\nDSH Anywhere를 사용해 보기 위한 작은 프로젝트입니다.\n' },
   pairAgainOwn: '내 컴퓨터 화면에 표시된 코드만 스캔하세요. 새 연결이 성공할 때까지 지금 연결은 그대로 유지됩니다.',
   linkTitle: '컴퓨터 연결', linkHow: '컴퓨터에서 DSH를 열고 DSH Anywhere 페어링 코드를 표시한 다음 이 휴대폰으로 스캔하세요.',
@@ -168,7 +168,7 @@ export const KO: Strings = {
     'not-found': '이 파일 또는 폴더는 더 이상 없습니다.', denied: '컴퓨터에서 이 항목 읽기를 허용하지 않습니다.', 'not-directory': '폴더가 아닙니다.',
     'not-file': '일반 파일이 아닙니다.', 'not-text': '텍스트 파일이 아닙니다.', 'too-large': '파일이 너무 커서 휴대폰에 표시할 수 없습니다.', outside: '채팅의 작업 공간 밖에 있는 경로입니다.',
   },
-  terminals: '터미널', terminal: '터미널', newTerminal: '새 터미널', terminalsLoading: '터미널 불러오는 중…', terminalsError: '터미널을 불러오지 못했습니다.',
+  terminals: '터미널', terminal: '터미널', newTerminal: '새 터미널',
   terminalsEmpty: '이 채팅에는 아직 터미널이 없습니다.', terminalNote: '명령은 에이전트의 샌드박스나 승인 없이 사용자 계정으로 컴퓨터에서 실행됩니다.',
   terminalState: { running: '실행 중', exited: '종료됨', failed: '실패' },
   terminalConnecting: '연결 중…', terminalReadOnly: '다른 창에서 입력 중입니다.', takeControl: '제어권 가져오기',

@@ -1,9 +1,9 @@
 // Domain operations outside settings/describe. Contracts inspected in installed DSH 0.2.2-rc.5
 // dsh-agent-preset-registry, dsh-cua, dsh-deepseek-account, dsh-host-plugin-inventory.
-import { DshError } from './dsh.ts'
+import { readFailure, type ReadFailure } from './read-failure.ts'
 
 export interface HostSettingsClient { rpc<T = any>(method: string, args: Record<string, unknown>): Promise<T> }
-export type ReadResult<T> = { kind: 'ready'; value: T } | { kind: 'unavailable' } | { kind: 'failed' }
+export type ReadResult<T> = { kind: 'ready'; value: T } | { kind: 'unavailable'; reason?: 'off' } | { kind: 'failed'; reason?: Exclude<ReadFailure, 'off'> }
 export interface Preset { id: string; isDefault: boolean; name?: string; description?: string; broken?: string }
 export interface PresetDocument { agentPreset: string; content: string; name?: string; description?: string }
 export interface PresetSettings { presets: Preset[]; writable: boolean; revision?: number }
@@ -42,8 +42,8 @@ export function accountIdentity(version: string, locale: string, offsetMinutes =
 export async function readHostDomain<T>(client: HostSettingsClient, method: string, args: Record<string, unknown> = {}): Promise<ReadResult<T>> {
   try { return { kind: 'ready', value: await client.rpc<T>(method, args) } }
   catch (e) {
-    // Authentication/network failures must not masquerade as missing capabilities.
-    return { kind: e instanceof DshError && ['gateway/method-unavailable', 'gateway/service-unavailable', 'gateway/invocation-unavailable', 'gateway/definition-unavailable'].includes(e.code) ? 'unavailable' : 'failed' }
+    const reason = readFailure(e)
+    return reason === 'off' ? { kind: 'unavailable', reason } : { kind: 'failed', reason }
   }
 }
 

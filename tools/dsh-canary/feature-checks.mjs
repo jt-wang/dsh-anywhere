@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { composeRuntime, officialLoader } from './composition.mjs';
 import { opening } from './checks.mjs';
+import { resolvePresented } from '../../host/src/presented.ts';
 
 // Inspected npm 0.2.2-rc.5, 0.2.3-alpha.2 and 0.2.3-alpha.3 contracts (alpha.3: reviewed-0.2.3-alpha.3.json): dsh-agent-team state v7/task v2,
 // dsh-subagent catalog v3, SessionController continuation and experimental speech.
@@ -24,7 +25,7 @@ export async function featureChecks({ runtimeRoot, directories }) {
   let runtime;
   const signal = new AbortController().signal;
   // These optional owners are intentionally not added to the global composition.
-  const optional = new Set(['dsh-agent-team', 'dsh-experimental-speech-to-text', 'dsh-experimental-api-speech-to-text']);
+  const optional = new Set(['dsh-agent-team', 'dsh-experimental-speech-to-text', 'dsh-experimental-api-speech-to-text', 'dsh-sandbox-policy', 'dsh-api-workspace-files']);
   async function plugin(id, config = {}) {
     let module;
     if (optional.has(id)) {
@@ -86,6 +87,20 @@ export async function featureChecks({ runtimeRoot, directories }) {
       await plugin('dsh-subagent-spawn-in-process');
       const lead = (await ctx.agents.create({ sessionId: 'synthetic-feature-lead', meta: { cwd: owned.workspace }, agentOptions: ctx.agentDefaultModel.currentSelection() })).agent;
       leadId = lead.session.id;
+      await plugin('dsh-sandbox-policy', { workspaceRoot: owned.workspace });
+      await plugin('dsh-api-workspace-files');
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNwaDgBAAKMAYntA60EAAAAAElFTkSuQmCC', 'base64');
+      const file = { path: path.join(owned.workspace, 'figure.png'), description: 'Synthetic picture' };
+      await writeFile(file.path, png);
+      const { seq } = lead.session.append('deliverables/presented', { turn: 1, callId: 'synthetic-present', files: [file] });
+      await ctx.sessions.flush(lead.session);
+      const call = (method, args, signal) => { const [ns, name] = method.split('/'); return invoke(ns, name, args, signal); };
+      const declared = await resolvePresented(call, leadId, seq, 0, signal);
+      assert.deepEqual(declared, file);
+      const bytes = await invoke('workspaceFiles', 'readBytes', { workspaceFileScopeId: leadId, path: declared.path, options: {} });
+      assert.deepEqual(Buffer.from(bytes.data), png);
+      await assert.rejects(resolvePresented(call, leadId, seq - 1, 0, signal), { code: 'presented/not-found' });
+      checks.push('presented-file-coordinates-resolve-through-real-session-events');
       assert.equal((await projections(leadId)).values.agentTeam, undefined);
       await plugin('dsh-agent-team');
       assert.deepEqual((await projections(leadId)).values.agentTeam, { enabled: false, tasks: [] });

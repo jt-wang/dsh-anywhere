@@ -38,6 +38,7 @@ export function computerDsh(options: { control?: boolean; down?: boolean; slow?:
     switch (method) {
       case 'session/list': return { items: [] }
       case 'settings/describe': return { writable: true, hasDocument: true, namespaces }
+      case 'speech/catalog': return { selection: { providerId: 'local', language: 'en' }, providers: [{ id: 'local', name: 'Example recognizer', location: 'host-local', languages: ['en'], preparation: { phase: 'ready' } }] }
       case 'permissionPresets/catalog': {
         const options = ['read-only', 'workspace-write', 'danger-full-access'].map(v => ({ value: v, name: v }))
         return { options, defaultOptions: options, defaultPreset: 'workspace-write' }
@@ -70,6 +71,7 @@ export function computerDsh(options: { control?: boolean; down?: boolean; slow?:
       if (options.slow && method === 'settings/describe') return { delay: 600000, status: 503 }
       const frame = JSON.parse(request.body ?? '{}'), args = frame?.payload?.args ?? {}
       calls.push({ method, args })
+      if (method === 'speech/catalog' && !bundles.find(b => b.name === VOICE)?.enabled) return { status: 404 }
       try { return { body: { type: 'server-response', rpcId: frame.rpcId, result: { ok: true, value: answer(method, args) } } } }
       catch (e) { return { body: { type: 'server-response', rpcId: frame.rpcId, result: { ok: false, error: { code: (e as { code?: string }).code ?? 'gateway/internal', message: String((e as Error).message) } } } } }
     },

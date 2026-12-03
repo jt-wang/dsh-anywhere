@@ -1,0 +1,82 @@
+diff --git a/crates/nsh-cli/src/test_android.rs b/crates/nsh-cli/src/test_android.rs
+index 71011ba..0f4a47d 100644
+--- a/crates/nsh-cli/src/test_android.rs
++++ b/crates/nsh-cli/src/test_android.rs
+@@ -1,12 +1,13 @@
+ //! `nsh test --target android`: the apps tests open run on the development
+ //! host on an Android device or emulator (the first `adb devices` lists).
+ //! The host is built and installed once; each `open` builds the entry,
+-//! serves it in a dev server's test session of its own, forwards its port
+-//! to the device and starts the host on it with a data directory of its
+-//! own, empty when it starts. The host's test agent takes the test's steps
+-//! with `MotionEvent`s and `KeyEvent`s its views get as a finger's and a
+-//! keyboard's (`nsh-platform-android`'s `agent.rs`, `TestAgent.java`); the
+-//! host is stopped when the test closes the app.
++//! serves it in a dev server's test session of its own and starts the host
++//! with a data directory of its own, empty when it starts. The host connects
++//! directly on emulators and through `adb reverse` on physical devices.
++//! The host's test agent takes the test's steps with `MotionEvent`s and
++//! `KeyEvent`s its views get as a finger's and a keyboard's
++//! (`nsh-platform-android`'s `agent.rs`, `TestAgent.java`); the host is
++//! stopped when the test closes the app.
+ 
+ use std::{
+     path::Path,
+@@ -44,8 +45,8 @@ struct DeviceHost {
+     server: DevServer,
+     sdk: Arc<Sdk>,
+     serial: String,
+-    /// The forwarded port (`tcp:<port>`).
+-    port: String,
++    /// The reverse tunnel's port (`tcp:<port>`), if one was set up.
++    reverse_port: Option<String>,
+     /// The device's night mode before the test changed it, to restore.
+     night: Mutex<Option<String>>,
+ }
+@@ -99,7 +100,9 @@ impl Drop for DeviceHost {
+         if let Some(before) = self.night.lock().unwrap_or_else(|e| e.into_inner()).take() {
+             let _ = self.adb(&["shell", "cmd", "uimode", "night", &before]);
+         }
+-        let _ = self.adb(&["reverse", "--remove", &self.port]);
++        if let Some(port) = &self.reverse_port {
++            let _ = self.adb(&["reverse", "--remove", port]);
++        }
+     }
+ }
+ 
+@@ -114,20 +117,26 @@ fn start(
+     options: &HostOptions,
+ ) -> Result<DeviceHost, String> {
+     let server = crate::test_host::serve(entry, options)?;
+-    let port = format!("tcp:{}", server.local_addr().port());
+-    let host = DeviceHost {
++    let port = server.local_addr().port();
++    let mut host = DeviceHost {
+         server,
+         sdk: sdk.clone(),
+         serial: serial.to_owned(),
+-        port,
++        reverse_port: None,
+         night: Mutex::new(None),
+     };
+-    // The device reaches the dev server on its own 127.0.0.1.
+-    host.adb(&["reverse", &host.port, &host.port])?;
+-    let url = format!(
+-        "ws://127.0.0.1:{}{WS_PATH}",
+-        host.server.local_addr().port()
+-    );
++    // An emulator reaches the computer's 127.0.0.1 as 10.0.2.2, keeping the
++    // connection off adb: a transport drop under load would close an
++    // `adb reverse` tunnel and end the test. A physical device uses `adb reverse`.
++    let address = if serial.starts_with("emulator-") {
++        "10.0.2.2"
++    } else {
++        let reverse_port = format!("tcp:{port}");
++        host.adb(&["reverse", &reverse_port, &reverse_port])?;
++        host.reverse_port = Some(reverse_port);
++        "127.0.0.1"
++    };
++    let url = format!("ws://{address}:{port}{WS_PATH}");
+     let data = format!(
+         "app-{}",
+         NEXT_APP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)

@@ -12,6 +12,7 @@ export async function fakeDsh(t: TestContext) {
   let logins = 0, session = 'session-1';
   /** Methods answered as DSH answers them ({ result: { ok, value } }); anything else is echoed. */
   const answers = new Map<string, (args: any) => unknown>();
+  const calls: { method: string; args: unknown }[] = [];
   const wss = new WebSocketServer({ noServer: true });
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
@@ -26,9 +27,17 @@ export async function fakeDsh(t: TestContext) {
     let body = ''; req.setEncoding('utf8'); req.on('data', c => { body += c; });
     req.on('end', () => {
       const parsed = JSON.parse(body || 'null'), answer = answers.get(url.pathname.slice('/api/'.length));
-      res.writeHead(200, { 'content-type': 'application/json' });
+      calls.push({ method: url.pathname.slice('/api/'.length), args: parsed?.payload?.args });
+      res.setHeader('content-type', 'application/json');
       if (!answer) return res.end(JSON.stringify({ echoed: parsed, path: url.pathname }));
-      try { res.end(JSON.stringify({ type: 'server-response', rpcId: parsed?.rpcId, result: { ok: true, value: answer(parsed?.payload?.args) } })); }
+      try {
+        const value = answer(parsed?.payload?.args);
+        if (value instanceof Response) {
+          res.writeHead(value.status, Object.fromEntries(value.headers));
+          void value.arrayBuffer().then(bytes => res.end(Buffer.from(bytes))); return;
+        }
+        res.end(JSON.stringify({ type: 'server-response', rpcId: parsed?.rpcId, result: { ok: true, value } }));
+      }
       catch (error) { res.end(JSON.stringify({ type: 'server-response', rpcId: parsed?.rpcId, result: { ok: false, error: { code: String((error as Error).message), message: '' } } })); }
     });
   });
@@ -40,6 +49,5 @@ export async function fakeDsh(t: TestContext) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>(resolve => { for (const client of wss.clients) client.terminate(); wss.close(); server.closeAllConnections(); server.close(() => resolve()); }));
   const port = (server.address() as AddressInfo).port;
-  return { origin: `http://127.0.0.1:${port}`, seen, answers, logins: () => logins, rotate: () => { session = 'session-2'; } };
+  return { origin: `http://127.0.0.1:${port}`, seen, calls, answers, logins: () => logins, rotate: () => { session = 'session-2'; } };
 }
-

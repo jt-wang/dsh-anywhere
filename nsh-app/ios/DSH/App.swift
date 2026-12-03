@@ -102,6 +102,7 @@ final class ShellController: UIViewController {
         link.attach(app) // the link to the owner's computer (`link.*`)
         files = Files(host: self, link: link)
         files.attach(app) // a file for a message (`files.pick`)
+        Presented.attach(app, host: self)
         voice = Voice()
         voice.attach(app) // foreground microphone capture (`voice.*`)
         Haptics.attach(app) // the phone's feedback (`haptic`)

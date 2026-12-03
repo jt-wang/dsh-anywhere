@@ -4,3 +4,9 @@
 import './src/fixtures/cached/socket.ts'
 import './src/fixtures/header/fake.ts'
 import './App.tsx'
+import { keymap, platform, Storage } from 'nsh'
+
+Storage.setItem('header-platform', platform.os)
+// The Android probe in tools/header-check.sh presses F12 when it has finished with a marker.
+let acks = 0
+keymap.bind('f12', () => Storage.setItem('header-probe-acks', String(++acks)), { when: 'always' })

@@ -359,13 +359,13 @@ const key = (locale: string) => { const l = locale.replace(/_/g, '-').toLowerCas
 export function voiceStrings(locale: string): Words { return translations[key(locale)] ?? EN }
 
 const POLICY: Record<string, string> = {
-  en: 'Free local recognition on your computer. Cloud is disabled: configured desktop keys cannot be verified.',
-  zh: '使用电脑上的免费本地识别。无法核验电脑端是否已配置自有密钥，云端识别已禁用。',
-  'zh-Hant': '使用電腦上的免費本機辨識。無法核驗電腦端是否已設定自有金鑰，雲端辨識已停用。',
-  es: 'Reconocimiento local gratuito en tu ordenador. Nube desactivada: no se pueden verificar las claves del ordenador.',
-  fr: 'Reconnaissance locale gratuite sur votre ordinateur. Cloud désactivé : les clés configurées ne peuvent pas être vérifiées.',
-  ko: '컴퓨터에서 무료 로컬 인식을 사용합니다. 컴퓨터의 키 설정을 확인할 수 없어 클라우드는 비활성화됩니다.',
-  ja: 'コンピュータ上で無料のローカル認識を使用します。設定済みキーを検証できないため、クラウドは無効です。',
-  ru: 'Бесплатное локальное распознавание на компьютере. Облако отключено: нельзя проверить настроенные на компьютере ключи.',
+  en: 'Uses free local recognition on your computer. Cloud speech services aren’t used from the phone.',
+  zh: '使用电脑上的免费本地语音识别。手机不使用云端语音服务。',
+  'zh-Hant': '使用電腦上的免費本機語音辨識。手機不使用雲端語音服務。',
+  es: 'Usa el reconocimiento local gratuito de tu ordenador. El teléfono no utiliza servicios de voz en la nube.',
+  fr: 'La reconnaissance vocale est gratuite et s’effectue sur votre ordinateur. Le téléphone n’utilise pas de service vocal en ligne.',
+  ko: '컴퓨터에서 무료로 음성을 인식합니다. 휴대폰은 클라우드 음성 서비스를 사용하지 않습니다.',
+  ja: 'コンピュータ上で無料の音声認識を行います。スマートフォンからクラウド音声サービスは利用しません。',
+  ru: 'Бесплатное распознавание речи работает на компьютере. Телефон не использует облачные речевые сервисы.',
 }
 export function voicePolicy(locale: string): string { return POLICY[key(locale)] ?? POLICY.en }

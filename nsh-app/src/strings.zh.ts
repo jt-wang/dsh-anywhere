@@ -2,7 +2,7 @@
 // value for the same key (dsh-client-ui-chat, -conversation, -workspace, -permission-presets, -schedule, -trajectory,
 // -directory-picker-browse, -theme, -jobs, -subagent, -plan, -goal, -settings-general, dsh-client-locale).
 import { spaceAfter } from './cjk.ts'
-import type { Strings } from './strings.ts'
+import { elapsed, type Strings } from './strings.ts'
 import type { Todo } from './fold.ts'
 import type { ScheduleUnit } from './schedules.ts'
 
@@ -20,7 +20,7 @@ export const ZH: Strings = {
     unconfirmed: '电脑未确认保存此更改，未自动重试发送。',
     taskFailure: 'DSH 无法读取较新的团队任务记录。任务保留在最后有效状态；显示的模式为已保存的选择。',
   },
-  collapseThink: '收起思考', expandThink: '展开思考',
+  elapsed: (ms) => elapsed(ms, ZH), thoughtFor: (text) => `已思考 ${text}`,
   diagnostics: {
     title: '本地诊断', enabled: '记录诊断', interaction: '交互', performance: '界面性能', network: '请求元数据', resources: '电量与温度状态',
     statusOn: '开启', statusOff: '关闭',
@@ -35,7 +35,7 @@ export const ZH: Strings = {
   cacheFailed: '未能保存到手机，当前页面仍可查看。',
   noSavedChats: '手机尚未保存会话，请连接电脑加载。',
   noSavedHistory: '手机尚未保存此会话，请连接电脑加载历史。',
-  think: '思考', chats: '会话', newChat: '新建会话', untitled: '新会话', message: '给 DSH 发消息', send: '发送', sending: '发送中…', sendingSlow: '仍在发送，电脑还没有响应', delivered: '已送达', deliveredIdle: '已送达，智能体还没开始处理', queued: '排队中', notSent: '未发送，点按重试',
+  chats: '会话', newChat: '新建会话', untitled: '新会话', message: '给 DSH 发消息', send: '发送', sending: '发送中…', sendingSlow: '仍在发送，电脑还没有响应', delivered: '已送达', deliveredIdle: '已送达，智能体还没开始处理', queued: '排队中', notSent: '未发送，点按重试',
   privacy: '隐私', tryIt: { entry: '用示例数据试用', banner: '示例数据只在这台手机上，不会发送到任何地方。', leave: '连接电脑', exit: '退出示例', computer: '示例电脑', model: '示例模型', onPhone: '示例数据在这台手机上', noAttach: '要添加文件，请先连接电脑。', workspace: '示例项目', fixTitle: '修复失败的登录测试', fixAsk: '登录测试失败了，能帮我修一下吗？', fixAnswer: '测试还在等旧的错误提示。我更新了它，24 个测试全部通过。', deleteTitle: '删除旧的构建文件夹', deleteAsk: '请删除旧的构建文件夹。', deleteReason: '删除文件夹 build/old', deleteAnswer: '好了，旧的构建文件夹已删除。', deleteRejected: '好的，文件夹没有动。', nameTitle: '给发布版本起个名字', nameAsk: '帮我给下个版本起个名字。', nameQuestion: '你喜欢哪个名字？', nameOptions: ['港湾', '灯笼', '草地'], nameAnswer: (name: string) => `选得好。这个版本现在叫 ${name}。`, reply: '这是示例回答。在真实的 app 里，你的消息会发给电脑上的 agent，它的回答会显示在这里。', taskTitle: '检查依赖', taskPrompt: '找出过期的依赖并列出来。', readme: '# 示例项目\n\n用来试用 DSH Anywhere 的小项目。\n' },
   pairAgainOwn: '只扫你自己电脑屏幕上的码。新配对成功之前，这台手机保持现在的配对不变。',
   linkTitle: '连接你的电脑', linkHow: '在电脑上打开 DSH，调出 DSH Anywhere 的配对码，再用这台手机扫。',
@@ -170,7 +170,7 @@ export const ZH: Strings = {
     'not-found': '此文件或文件夹已不存在。', denied: '电脑不允许读取此内容。', 'not-directory': '这不是文件夹。',
     'not-file': '这不是普通文件。', 'not-text': '这不是文本文件。', 'too-large': '文件太大，无法在手机上显示。', outside: '这个路径在会话的工作区之外。',
   },
-  terminals: '终端', terminal: '终端', newTerminal: '新建终端', terminalsLoading: '正在加载终端…', terminalsError: '无法加载终端。',
+  terminals: '终端', terminal: '终端', newTerminal: '新建终端',
   terminalsEmpty: '这个会话还没有终端。', terminalNote: '命令以你的用户身份在电脑上运行，不经过智能体的沙箱和审批。',
   terminalState: { running: '运行中', exited: '已退出', failed: '失败' },
   terminalConnecting: '连接中…', terminalReadOnly: '另一个窗口正在输入。', takeControl: '接管输入',

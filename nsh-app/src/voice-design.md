@@ -25,8 +25,9 @@ credentials store, or Session event. Sources inspected in the isolated **0.2.2-r
 `VoiceInput` defaults to the paired `dsh()` client and native `host.call`. It reads `speech/catalog` **before**
 requesting microphone permission, selects only an advertised `host-local` provider (selected local first, otherwise
 first local), pins its id/language for that take and refuses unprepared providers. A desktop cloud default is
-never inherited. Cloud is disabled, including registered cloud providers, because authoritative configured-user-key
-readiness cannot be verified. Policy/error copy explains this in all eight app languages. No key is bundled or
+never inherited. The phone never uses cloud providers because the catalog cannot prove the computer's cloud
+credentials are valid. User-facing copy reads plainly in all eight app languages: “Uses free local recognition on
+your computer. Cloud speech services aren’t used from the phone.” No key is bundled or
 stored on the phone. “Local” means on the linked computer, not on the phone.
 
 Native capture additionally clamps host limits to **60 seconds / 1,920,044 WAV bytes**. Android captures PCM with

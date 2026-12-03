@@ -113,8 +113,10 @@ jobs:
     if: >-
       always() && github.repository == 'jt-wang/dsh-anywhere' && github.ref == format('refs/tags/{0}', inputs.tag) &&
       (inputs.publish == false || needs.order.result == 'success')
-    # The Mac Tailcat helpers link with cgo against the macOS SDK; the Windows one cross-compiles beside them.
-    runs-on: macos-15
+    # Packing (publish false) builds the Mac Tailcat helpers, which link with cgo against the macOS SDK; the Windows one
+    # cross-compiles beside them. Publishing only downloads the release's tgz, checks it and runs npm publish, so it
+    # runs on Linux and does not wait for a macOS runner (0.1.25's publish job was dropped twice for lack of one).
+    runs-on: ${{ inputs.publish && 'ubuntu-24.04' || 'macos-15' }}
     timeout-minutes: 30
     permissions:
       contents: read

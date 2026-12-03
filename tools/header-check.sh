@@ -82,6 +82,16 @@ case "$platform" in
     dpi=$("$adb" -s "$serial" shell wm density | tr -d '\r' | awk -F': ' '/Override/ {o=$2} /Physical/ {p=$2} END {print o ? o : p}')
     python3 -c "print(${dpi} / 160)" > "$OUT/density.txt"
     dump() { "$adb" -s "$serial" exec-out uiautomator dump /dev/tty </dev/null 2>/dev/null | sed -n 's/.*\(<?xml.*<\/hierarchy>\).*/\1/p'; }
+    ack() { "$adb" -s "$serial" shell input keyevent KEYCODE_F12 </dev/null; }
+    wait_menu() {
+      local deadline=$((SECONDS + 8)) frame shown
+      while [ "$SECONDS" -lt "$deadline" ]; do
+        frame=$(dump) && [ -n "$frame" ] || continue
+        case "$frame" in *'resource-id="header-menu"'*) shown=true ;; *) shown=false ;; esac
+        [ "$shown" != "$1" ] || return 0
+      done
+      return 1
+    }
     # A slow emulator's launcher or System UI can put "<name> isn't responding" over the screen, also while the test
     # builds the runtime (16 minutes on a runner) and with the app open. So the check turns Android's error dialogs off
     # for its run (hide_error_dialogs, put back at the end): Android then shows no dialog, and may kill the app that
@@ -132,7 +142,8 @@ case "$platform" in
           covered="$(python3 "$ROOT/tools/header-check.py" covered "$xml")"
           if [ -n "$covered" ]; then
             "$adb" -s "$serial" exec-out screencap -p > "${png%.png}.screen.png" </dev/null 2>/dev/null || rm -f "${png%.png}.screen.png"
-            echo "header-check: $(basename "${png%.png}"): $covered; no taps sent" >&2; continue
+            echo "header-check: $(basename "${png%.png}"): $covered; no taps sent" >&2
+            ack; continue
           fi
           # The chats page itself (<page>-<connection>-<scheme>): tap ⋯ near its edges and inside its hit slop, and
           # look for the menu after each; Back closes it before the test goes on.
@@ -142,24 +153,33 @@ case "$platform" in
           # Each `input` exit code is kept, and the dump after them has the app's trace of what ⋯ and its menu saw.
           case "$name" in menu-again-*)
             read -r x y < <(python3 "$ROOT/tools/header-check.py" center "$xml" "$(cat "$OUT/density.txt")")
+            before=$(python3 "$ROOT/tools/header-check.py" presses "$xml")
             read -r first second < <("$adb" -s "$serial" shell "input tap $x $y & p=\$!; sleep 0.1; input tap $x $y; b=\$?; wait \$p; echo \$? \$b" </dev/null | tr -d '\r')
-            sleep 1.5
-            "$adb" -s "$serial" exec-out uiautomator dump /dev/tty </dev/null 2>/dev/null | sed -n 's/.*\(<?xml.*<\/hierarchy>\).*/\1/p' > "${png%.png}.double.xml" || true
+            double="${png%.png}.double.xml"
+            deadline=$((SECONDS + 10))
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              dump > "$double.part" && [ -s "$double.part" ] || continue
+              mv "$double.part" "$double"
+              [ "$(python3 "$ROOT/tools/header-check.py" presses "$double")" -lt "$((before + 2))" ] || break
+            done
+            rm -f "$double.part"
             printf '{"exits": [%s, %s]}\n' "${first:-null}" "${second:-null}" > "${png%.png}.double.json"
-            continue ;;
+            ack; continue ;;
           esac
-          case "$name" in chats-*-*) ;; *) continue ;; esac
-          [ "$(tr -cd - <<<"$name" | wc -c | tr -d ' ')" = 2 ] || continue
+          case "$name" in chats-*-*) ;; *) ack; continue ;; esac
+          [ "$(tr -cd - <<<"$name" | wc -c | tr -d ' ')" = 2 ] || { ack; continue; }
           taps="{"  # adb reads stdin: each call in this loop gets /dev/null so it leaves the tap list alone
           while IFS=$'\t' read -r label x y; do
             "$adb" -s "$serial" shell input tap "$x" "$y" </dev/null
-            sleep 1.2
-            if "$adb" -s "$serial" exec-out uiautomator dump /dev/tty </dev/null 2>/dev/null | grep -q 'resource-id="header-menu"'; then
-              opened=true; "$adb" -s "$serial" shell input keyevent KEYCODE_BACK </dev/null; sleep 0.8
+            if wait_menu true; then
+              opened=true
+              "$adb" -s "$serial" shell input keyevent KEYCODE_BACK </dev/null
+              wait_menu false || { echo "FAIL $name: menu did not close after Back at $label" >&2; exit 1; }
             else opened=false; fi
             taps="$taps\"$label\": $opened, "
           done < <(python3 "$ROOT/tools/header-check.py" taps "$xml" "$(cat "$OUT/density.txt")")
           printf '%s}\n' "${taps%, }" > "${png%.png}.taps.json"
+          ack
         done
         sleep 0.3
       done

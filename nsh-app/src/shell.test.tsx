@@ -67,8 +67,29 @@ test('no terminals yet says so, and a failed list can be tried again', async () 
   await app.press('text:A chat')
   await app.press('id:chat-more')
   await app.press('id:menu-terminal')
-  await app.waitFor('id:terminals-retry')
+  await app.waitFor('id:terminals-status')
+  await app.waitFor('text:Can’t reach your computer')
+  expect(app.shows('id:terminal-t1')).toBe(false)
+  expect(app.shows('id:terminals-empty')).toBe(false)
+  expect(app.texts().some(t => t.includes('Could not load terminals.') || t.includes('(502)'))).toBe(false)
   await app.press('id:terminals-retry')
   await app.waitFor('text:No terminals in this chat yet.')
+  expect(app.shows('id:terminals-status')).toBe(false)
   expect(app.shows('id:new-terminal')).toBe(true)
+})
+
+test('a view-only phone sees why it cannot open terminals', async () => {
+  const app = await open('../App.tsx', {
+    host: { handlers: { 'link.state': paired } },
+    network: {
+      [`POST ${ORIGIN}/api/session/list`]: sessions,
+      [`POST ${ORIGIN}/api/terminal/list`]: () => ({ status: 403, body: '' }),
+    },
+  })
+  await app.press('text:A chat')
+  await app.press('id:chat-more')
+  await app.press('id:menu-terminal')
+  await app.waitFor('id:terminals-status')
+  expect(app.texts().some(t => t.startsWith('This phone can read chats but can’t open terminals'))).toBe(true)
+  expect(app.shows('id:terminals-retry')).toBe(false)
 })

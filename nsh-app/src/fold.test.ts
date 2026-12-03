@@ -2,7 +2,7 @@
 // into what DSH Desktop shows: the person's messages, the agent's answers, and one turn process per run
 // of thinking and tool calls. Frames below have the shapes DSH 0.2.1 sends (dsh-web-app follow stream).
 import { expect, test } from 'nsh/test'
-import { doneTitle, failureCopy, Fold, headline, keepUnchanged, turnEnds, type Row, type Step } from './fold.ts'
+import { doneTitle, failureCopy, finishedTitle, Fold, headline, keepUnchanged, turnEnds, type Row, type Step } from './fold.ts'
 import { stringsFor } from './strings.ts'
 
 let seq = 0
@@ -23,11 +23,117 @@ test('a finished turn: the question, one completed process with its tool calls, 
   expect(rows.map((r) => r.kind)).toEqual(['user', 'process', 'assistant'])
   const process = rows[1]!
   if (process.kind !== 'process') throw new Error('process expected')
-  expect(process.entries.map((e) => e.kind === 'think' ? `think:${e.text}` : `step:${e.step.title}`)).toEqual(['think:Look at the failing test first', 'step:Run the tests', 'step:Read src/app.ts'])
+  expect(process.entries.map((e) => e.kind === 'step' ? `step:${e.step.title}` : `${e.kind}:${e.text}`)).toEqual(['think:Look at the failing test first', 'step:Run the tests', 'step:Read src/app.ts'])
   expect(process.steps.map((s) => [s.title, s.status])).toEqual([['Run the tests', 'completed'], ['Read src/app.ts', 'completed']])
   expect(headline(process, false)).toEqual({ label: 'done', toolCalls: 2 })
   expect(JSON.stringify(rows)).not.toContain('secret output')
   expect(fold.title).toBe('Fix the build')
+})
+
+test('presented files appear after the closing answer, with stable order and the latest descriptions', () => {
+  seq = 0
+  const f = new Fold(), start = ev('turn/start', { turn: 1 })
+  const present = (files: unknown, extra = {}) => ev('deliverables/presented', { turn: 1, callId: 'p', files, ...extra })
+  const first = present([{ path: '/sample/a' }, { path: '/sample/b' }]), last = present([{ path: '/sample/a', description: 'updated' }])
+  for (const frame of [start, call('p', 'present', {}), first, last, ...[{ turn: -1 }, { callId: '' }, { files: [{ path: '' }] }, { files: [{ path: '/bad', description: 2 }] }].map(x => present([{ path: '/bad' }], x)), assistant('answer', 'Ready')]) f.apply(frame)
+  expect(f.rows().map(r => r.id)).toEqual(['process:t0', 'answer'])
+  f.apply(ev('turn/end', { turn: 1 })); f.apply(user('next', 'Continue'))
+  const rows = f.rows(), row = rows[2]!
+  expect(rows.map(r => r.id)).toEqual(['process:t0', 'answer', 'presented:t0', 'next'])
+  expect(row.kind === 'presented' && row.files.map(x => [x.path, x.description ?? '', x.seq, x.index])).toEqual([['/sample/a', 'updated', last.event.seq, 0], ['/sample/b', '', first.event.seq, 1]])
+  expect([...turnEnds(rows, true)]).toEqual(['answer'])
+})
+
+test('presented files skip malformed siblings without changing their event indices', () => {
+  const f = new Fold()
+  const mixed = ev('deliverables/presented', { turn: 1, callId: 'p', files: [{ path: '/sample/a' }, { path: 42 }, { path: '/sample/b', description: 'Second' }] })
+  f.apply(mixed); f.apply(ev('turn/end', { turn: 1 }))
+  expect(f.rows().flatMap(r => r.kind === 'presented' ? r.files.map(x => [x.path, x.description, x.seq, x.index]) : [])).toEqual([
+    ['/sample/a', undefined, mixed.event.seq, 0], ['/sample/b', 'Second', mixed.event.seq, 2],
+  ])
+})
+
+test('presented envelopes accept whitespace call IDs, but not empty call IDs', () => {
+  const f = new Fold()
+  f.apply(ev('deliverables/presented', { turn: 1, callId: ' ', files: [{ path: '/sample/a' }] }))
+  f.apply(ev('deliverables/presented', { turn: 1, callId: '', files: [{ path: '/sample/b' }] }))
+  f.apply(ev('turn/end', { turn: 1 }))
+  expect(f.rows().flatMap(r => r.kind === 'presented' ? r.files.map(x => x.path) : [])).toEqual(['/sample/a'])
+})
+
+test('presented events with empty or all-invalid files do not create a row', () => {
+  const f = new Fold()
+  f.apply(ev('deliverables/presented', { turn: 1, callId: 'empty', files: [] }))
+  f.apply(ev('deliverables/presented', { turn: 1, callId: 'invalid', files: [{ path: 42 }] }))
+  f.apply(ev('turn/end', { turn: 1 }))
+  expect(f.rows()).toEqual([])
+})
+
+test('only the markerless sample treats the durable answer as the turn end', () => {
+  const f = new Fold(true), p = ev('deliverables/presented', { turn: 1, callId: 'p', files: [{ path: '/sample.png' }] })
+  f.apply(call('p', 'present', {})); f.apply(p)
+  expect(f.rows().map(r => r.kind)).toEqual(['process'])
+  f.apply(assistant('answer', 'Done')); f.apply(user('next', 'Next'))
+  expect(f.rows().map(r => r.kind)).toEqual(['process', 'assistant', 'presented', 'user'])
+  const live = new Fold(); live.apply(p); live.apply(assistant('answer', 'Done'))
+  expect(live.rows().map(r => r.kind)).toEqual(['assistant'])
+  live.apply(ev('turn/end', { turn: 1 })); expect(live.rows().map(r => r.kind)).toEqual(['assistant', 'presented'])
+})
+
+test('a turn keeps one timed process across interim speech, more steps and settlement', () => {
+  seq = 0
+  const fold = new Fold(); fold.apply(ev('turn/start', { turn: 1 })); fold.apply(assistant('a', '', 'First'))
+  expect(fold.rows()[0]!.id).toBe('process:t0')
+  for (const e of [call('c', 'bash', {}), result('c'), assistant('b', 'Interim'), assistant('d', '', 'Second'), call('e', 'read', {}), result('e'), assistant('f', 'Answer')]) fold.apply(e)
+  const before = fold.rows()[0]!
+  if (before.kind !== 'process') throw new Error('expected process')
+  expect([before.id, before.endedAt]).toEqual(['process:t0', undefined])
+  fold.apply(ev('turn/end', { turn: 1, reason: { kind: 'completed' } }))
+  const rows = fold.rows(), p = rows[0]!
+  expect(rows.map(r => r.id)).toEqual(['process:t0', 'f'])
+  if (p.kind !== 'process') throw new Error('expected process')
+  expect([p.startedAt, p.endedAt]).toEqual([1700000001000, 1700000010000])
+  expect(p.entries.map(e => [e.kind, e.id])).toEqual([['think','thought:a'], ['step','step:c'], ['say','b'], ['think','thought:d'], ['step','step:e']])
+  expect(p.steps.map(s => s.callId)).toEqual(['c', 'e'])
+})
+
+for (const endFirst of [false, true]) test(`reasoning keeps its entry when ${endFirst ? 'end' : 'the settled message'} arrives first`, () => {
+  seq = 0
+  const fold = new Fold(); fold.apply(ev('turn/start', { turn: 1 }))
+  const stream = (revision: number, text?: string) => fold.apply({ type: 'assistant-stream', frame: { type: text ? 'chunk' : 'start', attemptId: 'x', revision, turn: 1, step: 1, chunk: { type: 'reasoning-delta', index: 0, text } } })
+  const read = () => fold.rows().flatMap(r => r.kind === 'process' ? r.entries : [])
+  stream(1); stream(2, 'Look'); expect(read()).toEqual([{ kind: 'think', id: 'thought:live:x', text: 'Look' }])
+  stream(3, ' closer'); expect(read()).toEqual([{ kind: 'think', id: 'thought:live:x', text: 'Look closer' }])
+  const end = { type: 'assistant-stream', frame: { type: 'end', revision: 4, attemptId: 'x' } }
+  if (endFirst) {
+    fold.apply(end); expect(read()).toEqual([{ kind: 'think', id: 'thought:live:x', text: 'Look closer' }])
+  }
+  fold.apply(assistant('settled', '', 'Found it'))
+  if (!endFirst) fold.apply(end)
+  expect(read()).toEqual([{ kind: 'think', id: 'thought:live:x', text: 'Found it' }])
+})
+
+test('an unsuccessful turn has a finished title without elapsed time', () => {
+  const fold = new Fold()
+  fold.apply(snapshot([ev('turn/start', { turn: 1 }), assistant('a', '', 'Checking'), ev('turn/end', { turn: 1, reason: { kind: 'error' } })]))
+  const p = fold.rows()[0]!
+  if (p.kind !== 'process') throw new Error('expected process')
+  expect(finishedTitle(p)).toBe(doneTitle(p.steps))
+})
+
+test('a snapshot missing the turn start keeps its first live process key at settlement', () => {
+  for (const endFirst of [false, true]) {
+    seq = 0
+    const fold = new Fold()
+    fold.apply(snapshot([], { assistantStream: { revision: 4, activeAttempt: { attemptId: 'partial', turn: 1, step: 1,
+      stream: [{ type: 'reasoning-chunks', index: 0, texts: ['First thought'] }] } } }))
+    const key = 'process:thought:live:partial'
+    expect(fold.rows()[0]!.id).toBe(key)
+    const message = assistant('saved', 'Answer', 'First thought')
+    const end = { type: 'assistant-stream', frame: { type: 'end', revision: 5, attemptId: 'partial', outcome: { kind: 'committed', seq: message.event.seq } } }
+    for (const frame of endFirst ? [end, message] : [message, end]) fold.apply(frame)
+    expect(fold.rows().map(r => r.id)).toEqual([key, 'saved'])
+  }
 })
 
 test('injected context and runtime snapshots are hidden, as on the Desktop', () => {

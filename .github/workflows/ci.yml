@@ -294,7 +294,7 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           echo "NSH_SOURCE=$RUNNER_TEMP/nsh" >> "$GITHUB_ENV"
           echo "NSH_HOME=$RUNNER_TEMP/nsh-dist" >> "$GITHUB_ENV"
-      # The same NSH runtime android-release.yml builds: the pinned commit with the app's number-pad patch.
+      # The same patched NSH source android-release.yml builds (line-height changes only iOS code).
       - name: Restore the NSH Android build
         id: nsh-android-cache
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
@@ -303,7 +303,7 @@ jobs:
             ${{ runner.temp }}/nsh/target/release/nsh
             ${{ runner.temp }}/nsh/target/android/release/classes.jar
             ${{ runner.temp }}/nsh/target/android/release/lib/arm64-v8a/libnsh.so
-          key: nsh-android-${{ runner.os }}-${{ env.NSH_COMMIT }}-${{ hashFiles('nsh-app/nsh-number-pad.patch') }}
+          key: nsh-android-${{ runner.os }}-${{ env.NSH_COMMIT }}-${{ hashFiles('nsh-app/nsh-number-pad.patch', 'nsh-app/ios/nsh-line-height.patch') }}
       - name: Build the pinned NSH runtime
         if: steps.nsh-android-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -315,6 +315,7 @@ jobs:
           git -C "$NSH_SOURCE" fetch -q --depth 1 https://github.com/jt-wang/nsh.git "$NSH_COMMIT"
           git -C "$NSH_SOURCE" checkout -q --detach FETCH_HEAD
           git -C "$NSH_SOURCE" apply "$GITHUB_WORKSPACE/nsh-app/nsh-number-pad.patch"
+          git -C "$NSH_SOURCE" apply "$GITHUB_WORKSPACE/nsh-app/ios/nsh-line-height.patch"
           cargo build --manifest-path "$NSH_SOURCE/Cargo.toml" --locked --release -p nsh-cli
           (cd "$NSH_SOURCE" && cargo xtask android --release --abi arm64-v8a)
       - name: Fetch NSH's Android AAR

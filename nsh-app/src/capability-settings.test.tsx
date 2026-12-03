@@ -6,12 +6,12 @@ import { capabilityFixture } from './capability-settings-fixture.ts'
 
 function harness() {
   const state = capabilityFixture(), calls: { method: string; args: any }[] = []
-  let lose = false, conflict = false, absent = false, writable = true
+  let lose = false, conflict = false, absent = false, writable = true, webDown = false
   const ok = (value: unknown) => ({ result: { ok: true, value } }), fail = (code: string) => ({ result: { ok: false, error: { code, message: 'synthetic failure' } } })
   const dispatch = async (method: string, args: any) => {
     calls.push({ method, args })
     if (method === 'settings/describe') return ok({ ...state.configuration, writable })
-    if (method === 'web/listProviders') return ok(state.web)
+    if (method === 'web/listProviders') return webDown ? fail('network') : ok(state.web)
     if (method === 'cotTranslation/limits') return absent ? fail('gateway/not-found') : ok(state.translation)
     if (method === 'settings/mutate') {
       const ns = state.configuration.namespaces.find(n => n.ns === args.ns)!
@@ -29,7 +29,7 @@ function harness() {
     throw new Error(`Unexpected capability operation ${method}`)
   }
   const client = new Dsh('https://synthetic.invalid/dsh', 'synthetic', { fetch: async (_url, init) => { const frame = JSON.parse(String(init?.body)); return new Response(JSON.stringify(await dispatch(frame.method, frame.payload.args))) } })
-  return { state, calls, dispatch, client, lost: () => { lose = true }, conflict: () => { conflict = true }, absent: () => { absent = true }, readOnly: () => { writable = false } }
+  return { state, calls, dispatch, client, lost: () => { lose = true }, conflict: () => { conflict = true }, absent: () => { absent = true }, readOnly: () => { writable = false }, webDown: (down: boolean) => { webDown = down } }
 }
 type Harness = ReturnType<typeof harness>
 const appFor = (h: Harness, locale = 'en-US') => open('./capability-settings.fixture.tsx', { locale, host: { handlers: { 'link.state': null, 'app.state': { active: true }, 'network.state': { online: false } } }, network: {
@@ -107,4 +107,16 @@ test('native refresh handles catalog removal, read-only and unsupported translat
   expect(app.shows('id:capability-translation-unavailable')).toBe(true)
   expect(app.enabled('id:capability-search-option-search-local')).toBe(false)
   expect(h.calls.some(c => c.method === 'settings/mutate')).toBe(false)
+})
+
+test('web catalog read failure hides provider forms until a single retry succeeds', async () => {
+  const h = harness(), app = await appFor(h)
+  h.webDown(true)
+  await app.press('id:capability-settings-open'); await app.waitFor('id:web-status')
+  expect(app.texts().filter(t => t === 'Try again')).toEqual(['Try again'])
+  expect(app.shows('id:capability-search-option-search-local')).toBe(false)
+  expect(app.shows('id:capability-translation-option-google')).toBe(false)
+  h.webDown(false)
+  await app.press('id:web-retry'); await app.waitFor('id:capability-search-option-search-local')
+  expect(app.shows('id:web-status')).toBe(false)
 })

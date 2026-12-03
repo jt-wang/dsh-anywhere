@@ -1,4 +1,5 @@
 // Extends rc.5's speech capability; no provider credentials, Session calls or automatic send.
+import { readFailure } from './read-failure.ts'
 export interface VoiceClient {
   rpc<T = any>(method: string, args: Record<string, unknown>): Promise<T>
   stream?(endpoint: string, args: unknown, onItem: (v: unknown) => void, onError?: (e: unknown) => void): () => void
@@ -67,10 +68,7 @@ export function voiceReadiness(c: VoiceCatalog): { provider: VoiceProvider; stat
 }
 
 /** A catalog read that failed: the Voice input plugin is off (or DSH predates it), or the computer is out of reach. */
-export const unreachable = (e: unknown): 'missing' | 'offline' => {
-  const code = String((e as { code?: string })?.code ?? '')
-  return code === 'http/404' || /not[-_ ]?found/i.test(code) || /not found/i.test(String((e as { message?: string })?.message ?? '')) ? 'missing' : 'offline'
-}
+export const unreachable = (e: unknown): 'missing' | 'offline' => readFailure(e) === 'off' ? 'missing' : 'offline'
 
 let sequence = 0
 /** Cancellation invalidates all late replies, including permission prompts and recognition. The shared Dsh RPC

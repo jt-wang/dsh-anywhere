@@ -1,7 +1,9 @@
-import { cleanup, effect, locale, signal, Text, View } from 'nsh'
+import { cleanup, effect, locale, signal, Text, View, type JSX } from 'nsh'
 import { Input } from 'nsh/base'
 import { DshError, type Dsh } from './dsh.ts'
 import { appActive, connection, dsh } from './state.ts'
+import { readFailure, type ReadFailure } from './read-failure.ts'
+import { Reading, SettingsFailure } from './settings-status.tsx'
 import { language } from './strings.ts'
 import type { SettingsNamespace } from './desktop-settings.ts'
 import { desktopSettingsStrings } from './desktop-settings-strings.ts'
@@ -47,20 +49,29 @@ function TranslationChoice(p: { namespace: SettingsNamespace; limits: Translatio
 
 /** Mount in the settings Scroll. No text translation, key access, model call or account action. */
 /** `auto`: inside Computer settings › Web search and fetch: read at once, no open or close button. */
-export function CapabilitySettings(props: { client?: () => Dsh; auto?: boolean } = {}) {
+export function CapabilitySettings(props: { client?: () => Dsh; auto?: boolean; control?: () => boolean; children?: JSX.Element } = {}) {
   const client = props.client ?? dsh, open = signal(!!props.auto), busy = signal(false), message = signal(''), snapshot = signal<CapabilitySnapshot | undefined>(undefined)
+  const failure = signal<ReadFailure | undefined>(undefined)
   let alive = true, generation = 0, refreshing = false
   cleanup(() => { alive = false; generation++ })
   const load = async () => {
     const observed = ++generation
-    refreshing = true; busy.set(true)
-    try { const value = await readCapabilities(client()); if (alive && observed === generation) snapshot.set(value) }
-    catch { if (alive && observed === generation) message.set(common().failed) }
+    refreshing = true; busy.set(true); failure.set(undefined)
+    try {
+      const value = await readCapabilities(client())
+      if (alive && observed === generation) {
+        if (value.web.status === 'ready') snapshot.set(value)
+        else if (snapshot()) message.set(common().failed)
+        else failure.set(value.web.reason)
+      }
+    }
+    catch (e) { if (alive && observed === generation) { if (snapshot()) message.set(common().failed); else failure.set(readFailure(e)) } }
     finally { if (alive && observed === generation) { refreshing = false; busy.set(false) } }
   }
-  effect(() => { if (open() && connection() === 'online' && appActive()) void load() })
+  effect(() => { if (open() && appActive() && (connection() === 'online' || props.auto && generation === 0)) void load() })
+  const canEdit = () => props.control?.() !== false && snapshot()?.configuration.writable === true
   const save: Save = async (namespace, field, value) => {
-    if (busy() || !snapshot()?.configuration.writable) return
+    if (busy() || !canEdit()) return
     busy.set(true); message.set('')
     try { await saveCapability(client(), namespace, field, value); await load(); if (alive) message.set(common().saved) }
     catch (error) { if (alive) message.set(error instanceof DshError && error.code === 'settings/conflict' ? common().conflict : common().uncertain) }
@@ -71,22 +82,27 @@ export function CapabilitySettings(props: { client?: () => Dsh; auto?: boolean }
   const translation = () => snapshot()?.translation.status === 'ready' ? (snapshot()!.translation as { status: 'ready'; value: TranslationLimits }).value : undefined
   return <View testID="capability-settings" class="gap-2 pt-5">
     <If when={!props.auto}>
-      <Text class="px-2 text-muted-foreground text-[13px] font-medium">{words().title}</Text>
+      <View class="px-2"><Text class="text-muted-foreground text-[13px] font-medium">{words().title}</Text></View>
       <Action id="capability-settings-open" label={open() ? common().refresh : words().open} disabled={busy()} press={() => { open.set(true); message.set(''); void load() }} />
     </If>
     <If when={open()}>
+      <If when={failure()}><SettingsFailure feature="web" reason={failure()!} retry={() => void load()} /></If>
+      <If when={!snapshot() && !failure()}><Reading testID="web-loading" /></If>
+      <If when={snapshot()}>
+      {props.children}
       <If when={busy()}><Text class="text-muted-foreground text-[13px]">{common().loading}</Text></If>
       <If when={message()}><Text testID="capability-settings-message" class="text-foreground text-[13px]">{message()}</Text></If>
       <If when={snapshot() && !snapshot()?.configuration.writable}><Text class="text-muted-foreground text-[13px]">{common().readOnly}</Text></If>
       <Text class="text-muted-foreground text-[13px]">{words().catalog}</Text><Text class="text-muted-foreground text-[13px]">{words().refreshHint}</Text>
       <If when={webNs() && web()} else={<Text testID="capability-web-unavailable" class="text-muted-foreground text-[13px]">{words().unavailable}</Text>}>
-        <Each of={webNs() ? [webNs()!] : []} key={ns => `${ns.ns}:${ns.revision}`} >{ns => <View class="gap-2"><WebChoice kind="search" namespace={ns()} providers={web()?.search ?? []} disabled={busy() || !snapshot()?.configuration.writable} save={save} /><WebChoice kind="fetch" namespace={ns()} providers={web()?.fetch ?? []} disabled={busy() || !snapshot()?.configuration.writable} save={save} /></View>}</Each>
+        <Each of={webNs() ? [webNs()!] : []} key={ns => `${ns.ns}:${ns.revision}`} >{ns => <View class="gap-2"><WebChoice kind="search" namespace={ns()} providers={web()?.search ?? []} disabled={busy() || !canEdit()} save={save} /><WebChoice kind="fetch" namespace={ns()} providers={web()?.fetch ?? []} disabled={busy() || !canEdit()} save={save} /></View>}</Each>
       </If>
       <Text class="text-muted-foreground text-[13px]">{words().advanced}</Text>
       <If when={translationNs() && translation()} else={<Text testID="capability-translation-unavailable" class="text-muted-foreground text-[13px]">{words().unavailable}</Text>}>
-        <Each of={translationNs() ? [translationNs()!] : []} key={ns => `${ns.ns}:${ns.revision}`} >{ns => <TranslationChoice namespace={ns()} limits={translation()!} disabled={busy() || !snapshot()?.configuration.writable} save={save} />}</Each>
+        <Each of={translationNs() ? [translationNs()!] : []} key={ns => `${ns.ns}:${ns.revision}`} >{ns => <TranslationChoice namespace={ns()} limits={translation()!} disabled={busy() || !canEdit()} save={save} />}</Each>
       </If>
-      <If when={!props.auto}><Action id="capability-settings-close" label={common().close} press={() => { generation++; open.set(false); snapshot.set(undefined); refreshing = false; busy.set(false) }} /></If>
+      </If>
+      <If when={!props.auto}><Action id="capability-settings-close" label={common().close} press={() => { generation++; open.set(false); snapshot.set(undefined); failure.set(undefined); refreshing = false; busy.set(false) }} /></If>
     </If>
   </View>
 }

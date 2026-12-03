@@ -273,6 +273,8 @@ if __name__ == "__main__":
         tap_points(sys.argv[2], float(sys.argv[3]))
     elif sys.argv[1] == "center":  # center <dump.xml> <density>: where the Android probe double-taps ⋯
         center(sys.argv[2], float(sys.argv[3]))
+    elif sys.argv[1] == "presses":  # presses <dump.xml>: how many presses the menu trace has recorded
+        print(sum(w == "press" for w, _ in trace(Path(sys.argv[2])) or []))
     elif sys.argv[1] == "covered":  # covered <dump.xml>: what covers the app or replaces it; nothing when neither
         print(environment(sys.argv[2]) or "")
     elif sys.argv[1] == "anr":  # anr <dump.xml>: "x y" (pixels) or "back" to dismiss an ANR dialog; nothing without one

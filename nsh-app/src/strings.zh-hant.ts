@@ -1,7 +1,7 @@
 // The app's words in Traditional Chinese, translated from the English (strings.ts) and the Simplified (strings.zh.ts) with
 // Taiwan usage. DSH Desktop has only en and zh dictionaries, so nothing here is copied from Desktop.
 import { spaceAfter } from './cjk.ts'
-import type { Strings } from './strings.ts'
+import { elapsed, type Strings } from './strings.ts'
 import type { Todo } from './fold.ts'
 import type { ScheduleUnit } from './schedules.ts'
 
@@ -19,7 +19,7 @@ export const ZH_HANT: Strings = {
     unconfirmed: '電腦未確認儲存此變更，未自動重試傳送。',
     taskFailure: 'DSH 無法讀取較新的團隊任務紀錄。任務保留在最後有效狀態；顯示的模式為已儲存的選擇。',
   },
-  collapseThink: '收合思考', expandThink: '展開思考',
+  elapsed: (ms) => elapsed(ms, ZH_HANT), thoughtFor: (text) => `已思考 ${text}`,
   diagnostics: {
     title: '本機診斷', enabled: '記錄診斷', interaction: '互動', performance: '介面效能', network: '請求中繼資料', resources: '電量與溫度狀態',
     statusOn: '開啟', statusOff: '關閉',
@@ -34,7 +34,7 @@ export const ZH_HANT: Strings = {
   cacheFailed: '無法儲存到手機，目前頁面仍可檢視。',
   noSavedChats: '手機尚未儲存對話，請連線至電腦載入。',
   noSavedHistory: '手機尚未儲存此對話，請連線至電腦載入歷史。',
-  think: '思考', chats: '對話', newChat: '新增對話', untitled: '新對話', message: '傳訊息給 DSH', send: '傳送', sending: '傳送中…', sendingSlow: '仍在傳送，電腦尚未回應', delivered: '已送達', deliveredIdle: '已送達，代理尚未開始處理', queued: '排隊中', notSent: '未傳送，點一下重試',
+  chats: '對話', newChat: '新增對話', untitled: '新對話', message: '傳訊息給 DSH', send: '傳送', sending: '傳送中…', sendingSlow: '仍在傳送，電腦尚未回應', delivered: '已送達', deliveredIdle: '已送達，代理尚未開始處理', queued: '排隊中', notSent: '未傳送，點一下重試',
   privacy: '隱私權', tryIt: { entry: '用範例資料試用', banner: '範例資料只在這支手機上，不會傳送到任何地方。', leave: '連結電腦', exit: '離開範例', computer: '範例電腦', model: '範例模型', onPhone: '範例資料在這支手機上', noAttach: '要加入檔案，請先連結電腦。', workspace: '範例專案', fixTitle: '修復失敗的登入測試', fixAsk: '登入測試失敗了，可以幫我修嗎？', fixAnswer: '測試還在等舊的錯誤訊息。我更新了它，24 個測試全部通過。', deleteTitle: '刪除舊的建置資料夾', deleteAsk: '請刪除舊的建置資料夾。', deleteReason: '刪除資料夾 build/old', deleteAnswer: '好了，舊的建置資料夾已刪除。', deleteRejected: '好的，資料夾沒有動。', nameTitle: '幫發布版本取名字', nameAsk: '幫我替下個版本取名字。', nameQuestion: '你喜歡哪個名字？', nameOptions: ['港灣', '燈籠', '草地'], nameAnswer: (name: string) => `選得好。這個版本現在叫 ${name}。`, reply: '這是範例回答。在真實的 app 裡，你的訊息會傳給電腦上的 agent，它的回答會顯示在這裡。', taskTitle: '檢查相依套件', taskPrompt: '找出過期的相依套件並列出來。', readme: '# 範例專案\n\n用來試用 DSH Anywhere 的小專案。\n' },
   pairAgainOwn: '只掃描你自己電腦螢幕上的碼。新配對成功之前，這支手機保持目前的配對不變。',
   linkTitle: '連結你的電腦', linkHow: '在電腦上開啟 DSH，顯示 DSH Anywhere 配對碼，再用這支手機掃描。',
@@ -169,7 +169,7 @@ export const ZH_HANT: Strings = {
     'not-found': '此檔案或資料夾已不存在。', denied: '電腦不允許讀取此內容。', 'not-directory': '這不是資料夾。',
     'not-file': '這不是一般檔案。', 'not-text': '這不是文字檔。', 'too-large': '檔案太大，無法在手機上顯示。', outside: '這個路徑在對話的工作區之外。',
   },
-  terminals: '終端機', terminal: '終端機', newTerminal: '新增終端機', terminalsLoading: '正在載入終端機…', terminalsError: '無法載入終端機。',
+  terminals: '終端機', terminal: '終端機', newTerminal: '新增終端機',
   terminalsEmpty: '這個對話還沒有終端機。', terminalNote: '指令以你的使用者身分在電腦上執行，不經過代理的沙箱和核准。',
   terminalState: { running: '執行中', exited: '已結束', failed: '失敗' },
   terminalConnecting: '連線中…', terminalReadOnly: '另一個視窗正在輸入。', takeControl: '接管輸入',

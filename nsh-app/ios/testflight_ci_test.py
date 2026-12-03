@@ -21,7 +21,7 @@ class TestFlight(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.ios = self.root / 'nsh-app/ios'
         self.ios.mkdir(parents=True)
-        for name in ('testflight_ci.py', 'build.sh', 'check-testflight.sh', 'nsh-window-tap.patch', 'runtime_sdk.py'):
+        for name in ('testflight_ci.py', 'build.sh', 'check-testflight.sh', 'nsh-window-tap.patch', 'nsh-line-height.patch', 'runtime_sdk.py'):
             shutil.copyfile(SCRIPT.with_name(name), self.ios / name)
         shutil.copyfile(SCRIPT.parent.with_name('nsh-number-pad.patch'), self.ios.parent / 'nsh-number-pad.patch')
         (self.ios / 'build.sh').chmod(0o755)

@@ -8,6 +8,7 @@ import { WorkspaceSettingsModel, type WorkspaceEdit } from './workspace-settings
 import { workspaceSettingsStrings } from './workspace-settings-strings.ts'
 import { setWorkspaceView, workspaceView } from './prefs.ts'
 import { workspaceViewStrings } from './workspace-settings-view-strings.ts'
+import { Reading, SettingsFailure } from './settings-status.tsx'
 
 const words = () => workspaceSettingsStrings(language() === 'system' ? locale() : language())
 const viewWords = () => workspaceViewStrings(language() === 'system' ? locale() : language())
@@ -65,28 +66,36 @@ export function WorkspaceViewPreferences() {
 /** Mount inside Settings' existing keyboard-aware Scroll. No network work until opened.
  * Optional chats supply human-readable titles; unknown/saved sessions retain their official IDs.
  */
-export function WorkspaceSettings(props: { client?: () => Pick<Dsh, 'rpc' | 'stream'>; chats?: () => ChatSummary[]; online?: () => boolean; auto?: boolean } = {}) {
+export function WorkspaceSettings(props: { client?: () => Pick<Dsh, 'rpc' | 'stream'>; chats?: () => ChatSummary[]; online?: () => boolean; auto?: boolean; control?: () => boolean } = {}) {
   const open = signal(!!props.auto), revision = signal(0)
   const model = new WorkspaceSettingsModel(props.client ?? dsh, () => revision.update(n => n + 1))
   const state = () => { revision(); return model }
   const online = props.online ?? network
-  const disabled = () => state().busy || state().status !== 'ready' || !online()
+  const disabled = () => props.control?.() === false || state().busy || state().status !== 'ready' || !online()
+  const failure = () => {
+    const { registry, status } = state()
+    if (!registry.loaded && status !== 'ready' && (status !== 'loading' || !online())) return status === 'loading' ? 'offline' : status
+  }
   cleanup(() => model.dispose())
   if (props.auto) void model.refresh()
   return <View testID="workspace-settings" class="gap-2 pt-5">
+    <If when={open() && failure()}><SettingsFailure feature="workspaces" reason={failure()!} retry={() => void model.refresh()} /></If>
+    <If when={props.auto && !failure() && !state().registry.loaded}><Reading testID="workspaces-loading" /></If>
+    <If when={!props.auto || state().registry.loaded}>
     <WorkspaceViewPreferences />
-    <Text class="px-2 text-muted-foreground text-[13px] font-medium">{words().title}</Text>
-    <Text testID="workspace-phone-view-scope" class="px-2 text-muted-foreground text-[13px]">{words().phoneView}</Text>
+    <View class="px-2"><Text class="text-muted-foreground text-[13px] font-medium">{words().title}</Text></View>
+    <View class="px-2"><Text testID="workspace-phone-view-scope" class="text-muted-foreground text-[13px]">{words().phoneView}</Text></View>
     <If when={!props.auto}><Action id="workspace-settings-open" label={open() ? words().refresh : words().open} disabled={state().busy || state().status === 'loading' || !online()} press={() => { open.set(true); void model.refresh() }} /></If>
-    <If when={open()}>
-      <Text testID="workspace-registry-order-scope" class="px-2 text-foreground text-[13px] font-medium">{words().registryOrder}</Text>
-      <Text class="px-2 text-muted-foreground text-[13px]">{words().hint}</Text>
+    <If when={open() && !failure()}>
+      <View class="px-2"><Text testID="workspace-registry-order-scope" class="text-foreground text-[13px] font-medium">{words().registryOrder}</Text></View>
+      <View class="px-2"><Text class="text-muted-foreground text-[13px]">{words().hint}</Text></View>
       <If when={state().status === 'loading'}><Text class="text-muted-foreground text-[13px]">{words().loading}</Text></If>
-      <If when={state().status === 'offline' || !online()}><Text testID="workspace-offline" class="text-muted-foreground text-[13px]">{words().offline}</Text></If>
+      <If when={(state().status !== 'loading' && state().status !== 'ready' || !online()) && state().registry.loaded}><Text testID="workspace-offline" class="text-muted-foreground text-[13px]">{words().offline}</Text></If>
       <If when={state().outcome}><Text testID="workspace-outcome" class="text-foreground text-[13px]">{words()[state().outcome as 'confirmed' | 'uncertain' | 'rejected']}</Text></If>
       <If when={state().status === 'ready' && !state().registry.list().length}><Text class="text-muted-foreground text-[13px]">{words().empty}</Text></If>
       <Each of={state().registry.list()} key={w => `${w.workspaceId}:${w.title}`}>{w => <WorkspaceRow row={w()} rows={state().registry.list()} disabled={disabled()} edit={edit => { if (!disabled()) void model.edit(edit) }} chats={props.chats?.() ?? []} />}</Each>
-      <If when={!props.auto}><Action id="workspace-settings-close" label={words().close} disabled={state().busy} press={() => { open.set(false); model.pause() }} /></If>
     </If>
+    </If>
+    <If when={open() && !props.auto}><Action id="workspace-settings-close" label={words().close} disabled={state().busy} press={() => { open.set(false); model.pause() }} /></If>
   </View>
 }

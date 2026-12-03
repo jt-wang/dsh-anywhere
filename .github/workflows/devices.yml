@@ -59,6 +59,7 @@ jobs:
           git -C "$RUNNER_TEMP/nsh" checkout -q --detach FETCH_HEAD
           git -C "$RUNNER_TEMP/nsh" apply "$GITHUB_WORKSPACE/nsh-app/ios/nsh-window-tap.patch"
           git -C "$RUNNER_TEMP/nsh" apply "$GITHUB_WORKSPACE/nsh-app/nsh-number-pad.patch"
+          git -C "$RUNNER_TEMP/nsh" apply "$GITHUB_WORKSPACE/nsh-app/ios/nsh-line-height.patch"
           (cd "$RUNNER_TEMP/nsh" && cargo build --locked --release -p nsh-cli)
           echo "NSH_SOURCE=$RUNNER_TEMP/nsh" >> "$GITHUB_ENV"
           echo "NSH=$RUNNER_TEMP/nsh/target/release/nsh" >> "$GITHUB_ENV"
@@ -92,6 +93,10 @@ jobs:
         env:
           DSH_DERIVED: nsh-app/ios/build/derived
         run: tools/header-check.sh ios
+      - name: Reply line spacing and streaming settlement
+        shell: bash
+        working-directory: nsh-app
+        run: '"$NSH" test --target ios src/reply-lines.test.tsx'
       - name: Keep the measurements and screens
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -136,6 +141,9 @@ jobs:
           git -C "$RUNNER_TEMP/nsh" fetch -q --depth 1 https://github.com/jt-wang/nsh.git "$NSH_COMMIT"
           git -C "$RUNNER_TEMP/nsh" checkout -q --detach FETCH_HEAD
           git -C "$RUNNER_TEMP/nsh" apply "$GITHUB_WORKSPACE/nsh-app/nsh-number-pad.patch"
+          git -C "$RUNNER_TEMP/nsh" apply "$GITHUB_WORKSPACE/nsh-app/ios/nsh-line-height.patch"
+          git -C "$RUNNER_TEMP/nsh" apply "$GITHUB_WORKSPACE/nsh-app/nsh-android-emulator-host.patch"
+          git -C "$RUNNER_TEMP/nsh" apply "$GITHUB_WORKSPACE/nsh-app/nsh-android-root-focus.patch"
           (cd "$RUNNER_TEMP/nsh" && cargo build --locked --release -p nsh-cli)
           echo "NSH=$RUNNER_TEMP/nsh/target/release/nsh" >> "$GITHUB_ENV"
       - name: Header in every connection state (tools/header-check.sh android)
@@ -146,7 +154,9 @@ jobs:
           arch: x86_64
           profile: pixel_7
           disable-animations: true
-          script: bash tools/header-check.sh android
+          script: |
+            bash tools/header-check.sh android
+            cd nsh-app && "$NSH" test --target android src/reply-lines.test.tsx
       - name: Keep the measurements and screens
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

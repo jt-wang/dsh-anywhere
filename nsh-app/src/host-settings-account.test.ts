@@ -168,7 +168,7 @@ test('account signout with lost ACK and failed authoritative read leaves no auth
   const ticket = await f.account.prepareSignOut()
   f.handlers['account/signOut'] = () => { f.handlers['account/getState'] = () => { throw new Error('offline') }; throw new Error('lost ACK') }
   await f.account.signOut(true, ticket.generation)
-  expect(f.count('signOut')).toBe(1); expect(f.snapshot().state).toEqual({ kind: 'failed' })
+  expect(f.count('signOut')).toBe(1); expect(f.snapshot().state).toEqual({ kind: 'failed', reason: 'failed' })
   expect(f.snapshot().profile).toBe(undefined); expect(f.snapshot().canSignOut).toBe(false)
   let rejected = false; try { await f.account.signOut(true, ticket.generation) } catch { rejected = true }
   expect(rejected).toBe(true); expect(f.count('signOut')).toBe(1)

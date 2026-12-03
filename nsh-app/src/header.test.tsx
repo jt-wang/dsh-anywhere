@@ -13,17 +13,20 @@ const states = [
   ['online', 'Connected'],
 ] as const
 
-// On a device the screenshot is the marker the probe waits for, and the screen holds still while it measures; a
-// headless run, which cannot draw, goes on at once.
+// Each screenshot marks a screen for the probe. Android acknowledges it after its taps; iOS only needs time to
+// measure the screen. A headless run cannot draw and goes on at once.
 let headless = false
 async function mark(app: App, name: string, holdMs = 6_000) {
   if (headless) return
+  const acks = () => Number(app.storage()['header-probe-acks'] ?? 0)
+  const before = acks()
   try { await app.screenshot(`${PROBE}/${name}.png`) } catch (e) {
     if (!String(e).includes('needs a real platform')) throw e
     headless = true
     return
   }
-  await app.wait(holdMs)
+  if (app.storage()['header-platform'] === 'android') await app.waitUntil(() => acks() > before, { timeout: 180_000 })
+  else await app.wait(holdMs)
 }
 
 // `trace`: the app shows what ⋯ and its menu saw (App.tsx `menuTrace`), for the Android probe's double tap.
@@ -102,48 +105,54 @@ for (const scheme of ['light', 'dark'] as const) {
   }, 300_000)
 }
 
-// The same, event by event, in the orders the platforms deliver one finger's events (measured on boop-35, an iPhone
-// 17 Pro simulator and headless), which headless presses alone cannot: the menu's press outside belongs to
-// the finger on ⋯ only while that finger is down. A tap outside, then a separate tap on ⋯ at the very same point,
-// opens the menu; a cancelled press, then an activation without a finger, toggles.
+// On Android API 35 the outside event for a tap on ⋯ can arrive after the press, even when that press just opened
+// the menu. Replay that order as well as the usual Android, iOS and headless orders.
 test("⋯ pairs the events of one finger, in each platform's order, and an activation without a finger toggles", () => {
   const ev = { pagePosition: { x: 375, y: 50 }, position: { x: 18, y: 18 }, modifiers: { control: false, alt: false, shift: false, platform: false }, clickCount: 1 }
+  const pos = { pagePosition: ev.pagePosition }
   type B = ReturnType<typeof menuButton>
-  // The core sends a press outside only when the menu is shown as the finger goes down (`shown`).
   const orders: Record<string, (b: B, shown: boolean) => void> = {
-    android: (b, shown) => { b.props.onTouchStart(); if (shown) b.outside(); b.props.onPressDown(); b.props.onTouchEnd(); b.props.onPressUp(); b.props.onPress(ev) },
-    ios: (b, shown) => { b.props.onPressDown(); b.props.onTouchStart(); if (shown) b.outside(); b.props.onTouchEnd(); b.props.onPressUp(); b.props.onPress(ev) },
-    headless: (b, shown) => { b.props.onTouchStart(); b.props.onPressDown(); b.props.onPressUp(); b.props.onPress(ev); b.props.onTouchEnd(); if (shown) b.outside() },
+    android: (b, shown) => { b.props.onTouchStart(); if (shown) b.outside(pos); b.props.onPressDown(ev); b.props.onTouchEnd(); b.props.onPressUp(); b.props.onPress(ev) },
+    androidLate: b => { b.props.onTouchStart(); b.props.onPressDown(ev); b.props.onTouchEnd(); b.props.onPressUp(); b.props.onPress(ev); b.outside(pos) },
+    ios: (b, shown) => { b.props.onPressDown(ev); b.props.onTouchStart(); if (shown) b.outside(pos); b.props.onTouchEnd(); b.props.onPressUp(); b.props.onPress(ev) },
+    headless: (b, shown) => { b.props.onTouchStart(); if (shown) b.outside({ pagePosition: { x: 0, y: 0 } }); b.props.onPressDown(ev); b.props.onPressUp(); b.props.onPress(ev); b.props.onTouchEnd() },
   }
   for (const [name, order] of Object.entries(orders)) {
     const open = signal(false), b = menuButton(open)
-    const tap = (b: B) => order(b, open())
+    b.props.onLayout({ bounds: { origin: { x: 0, y: 0 }, size: { width: 36, height: 36 } } })
+    const tap = () => order(b, open())
     const is = (v: boolean, step: string) => { if (open() !== v) throw new Error(`${name}: ${step}: menu ${open() ? 'open' : 'closed'}`) }
-    b.props.onPress() // opened without a finger
+    b.props.onPress()
     is(true, 'activation without a finger opens')
-    tap(b) // same point, same finger: closes and does not reopen as it lifts
+    tap()
     is(false, 'a tap on ⋯ closes')
-    tap(b) // the next finger opens it at once
+    tap()
     is(true, 'the next tap opens')
-    b.outside() // a tap outside, at the point ⋯ is about to be (no finger on ⋯) ...
+    b.outside({ pagePosition: { x: 100, y: 400 } })
     is(false, 'a tap outside closes')
-    tap(b) // ... then a separate tap on ⋯ at that same point opens it
+    tap()
     is(true, 'a separate tap after a tap outside opens')
-    b.props.onTouchStart(); b.props.onPressDown(); b.outside(); b.props.onTouchCancel() // held and cancelled: no press
+    b.outside()
+    is(false, 'outside without a position closes')
+    tap()
+    is(true, 'a tap opens')
+    b.props.onTouchStart(); b.props.onPressDown(ev); b.props.onTouchCancel()
     is(false, 'a cancelled press closes')
-    b.props.onPress() // an activation without a finger is not that press
+    b.props.onPress()
     is(true, 'activation after a cancel opens')
     b.props.onPress()
     is(false, 'activation closes')
     b.props.onPress()
     is(true, 'activation opens')
-    b.props.onTouchStart(); b.props.onPressDown(); b.outside(); b.props.onTouchCancel() // closed by a press cancelled ...
-    is(false, 'a cancelled press closes it again')
-    tap(b) // ... and a finger after it is a new one
-    is(true, 'a tap after a cancelled press opens')
-    tap(b)
-    is(false, 'and closes')
-    tap(b)
-    is(true, 'a tap after all that opens')
+    b.outside({ pagePosition: { x: 352, y: 50 } })
+    is(true, '5 points left of the button is inside its hit slop')
+    b.outside({ pagePosition: { x: 349, y: 50 } })
+    is(false, '8 points left of the button closes')
+    tap()
+    is(true, 'a tap after the outside opens')
+    tap()
+    is(false, 'the first of two quick taps closes')
+    tap()
+    is(true, 'the second quick tap reopens')
   }
 })

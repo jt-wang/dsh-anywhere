@@ -19,7 +19,7 @@ class RuntimePatch(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.ios = self.root/'nsh-app/ios'
         self.ios.mkdir(parents=True)
-        for name in ('build.sh', 'nsh-window-tap.patch', 'runtime_sdk.py'):
+        for name in ('build.sh', 'nsh-window-tap.patch', 'nsh-line-height.patch', 'runtime_sdk.py'):
             shutil.copyfile(IOS/name, self.ios/name)
         shutil.copyfile(IOS.parent/'nsh-number-pad.patch', self.ios.parent/'nsh-number-pad.patch')
         (self.ios/'Frameworks/Dshtailcat.xcframework').mkdir(parents=True)
@@ -37,7 +37,8 @@ with open(os.environ['TEST_EVENTS'],'a') as f:f.write(json.dumps([name]+args)+'\
 if name=='git':
  if args[2:]==['rev-parse','HEAD']:print(os.environ['TEST_HEAD'])
  elif args[2:5]==['apply','--reverse','--check']:
-  assert pathlib.Path(args[-1]).name in ('nsh-window-tap.patch','nsh-number-pad.patch')
+  assert pathlib.Path(args[-1]).name in ('nsh-window-tap.patch','nsh-number-pad.patch','nsh-line-height.patch')
+  if pathlib.Path(args[-1]).name==os.environ.get('TEST_MISSING_PATCH'):sys.exit(1)
   sys.exit(0 if os.environ['TEST_PATCHED']=='1' else 1)
  else:sys.exit(91)
 elif name=='cargo':
@@ -76,6 +77,12 @@ elif name=='nsh':
 
     def test_wrong_source_revision_is_rejected(self):
         result=self.run_build(TEST_HEAD='a'*40)
+        self.assertEqual(result.returncode,2,result.stderr)
+        self.assertFalse(any(e[0] in ('cargo','nsh') for e in self.commands()))
+        self.assert_not_copied()
+
+    def test_missing_line_height_patch_is_rejected_before_compilation(self):
+        result=self.run_build(TEST_MISSING_PATCH='nsh-line-height.patch')
         self.assertEqual(result.returncode,2,result.stderr)
         self.assertFalse(any(e[0] in ('cargo','nsh') for e in self.commands()))
         self.assert_not_copied()

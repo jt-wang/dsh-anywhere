@@ -1,0 +1,16 @@
+diff --git a/crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java b/crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java
+index 2bfd6ac..50fa5fb 100644
+--- a/crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java
++++ b/crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java
+@@ -825,6 +825,11 @@ public class NshView extends FrameLayout {
+         accessibility().addTouchExplorationStateChangeListener(screenReader);
+         // The dispatcher exists once attached.
+         if (handle != 0) mounter.updateBack();
++        // Touch mode gives no view initial focus. Take it as after InputBox.blur so shortcut keys
++        // reach dispatchKeyEvent, which only receives keys when this view or a descendant has focus.
++        post(() -> {
++            if (getRootView().findFocus() == null) requestFocus();
++        });
+     }
+ 
+     @Override

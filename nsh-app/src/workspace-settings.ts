@@ -1,6 +1,7 @@
 // DSH 0.2.2-rc.5: api-workspace-controller/src/types.ts:64-112,
 // commands.ts:71-154. These are registry operations, never filesystem writes.
 import { DshError, type Dsh } from './dsh.ts'
+import { readFailure, type ReadFailure } from './read-failure.ts'
 import { Workspaces } from './workspaces.ts'
 
 export type WorkspaceEdit =
@@ -24,7 +25,7 @@ const equal = (a: string[], b: string[]) => a.length === b.length && a.every((v,
  */
 export class WorkspaceSettingsModel {
   registry = new Workspaces()
-  status: 'loading' | 'ready' | 'offline' = 'offline'
+  status: 'loading' | 'ready' | ReadFailure = 'offline'
   busy = false
   outcome: WorkspaceOutcome = ''
   private stop?: () => void
@@ -55,11 +56,11 @@ export class WorkspaceSettingsModel {
           if (!registry.loaded && (frame as { type?: string })?.type !== 'baseline') return
           registry.apply(frame)
           this.registry = registry; this.status = 'ready'; this.changed(); finish(true)
-        }, () => {
+        }, e => {
           if (generation !== this.generation || this.disposed) return
-          this.status = 'offline'; this.changed(); finish(false)
+          this.status = readFailure(e); this.changed(); finish(false)
         })
-      } catch { this.status = 'offline'; this.changed(); finish(false) }
+      } catch (e) { this.status = readFailure(e); this.changed(); finish(false) }
     })
   }
 

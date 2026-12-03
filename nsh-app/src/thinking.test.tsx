@@ -1,52 +1,41 @@
 import { expect, open, test } from 'nsh/test'
 
-async function chat() {
-  const app = await open('./fixtures/thinking/App.tsx', { locale: 'en-US' })
-  await app.waitFor('id:process'); await app.press('id:process')
-  await app.waitFor('id:think-toggle-thought:a1')
-  return app
-}
+const chat = () => open('./fixtures/thinking/App.tsx', { locale: 'en-US' })
+const finished = 'label:Ran commands · 12s', running = 'role:button[Analyzing the request]'
+const long = 90_000
 
-const summary = 'id:think-summary-process:thought:a1'
-// Each test scrolls, folds and remounts a long chat: 8-11 s here, about three times that on CI's Linux runner.
-const LONG = 90_000
-
-test('mid-read collapse folds the reply and covers new reasoning until expanded', async () => {
+test('one thinking control per reply; only the final answer stays outside', async () => {
   const app = await chat()
-  await app.scroll('id:thread', 1000)
-  await app.waitFor('id:think-collapse-reading')
-  await app.press('id:think-collapse-reading')
-  await app.waitFor(summary)
-  await app.press('id:grow')
-  await app.waitFor('text:Think · 3')
-  expect(app.shows('text:Third streamed thought.')).toBe(false)
-  expect(app.shows('id:think-collapse-reading')).toBe(false)
-  await app.press(summary)
-  await app.scroll('id:thread', 10000)
-  await app.waitFor('text:Third streamed thought.')
-}, LONG)
+  await app.waitFor('id:process'); await app.press('id:finish'); await app.waitFor('text:Final answer.')
+  expect(app.count('id:process')).toBe(2)
+  expect(app.count('label:Thought for 12s')).toBe(1)
+  expect(app.count(finished)).toBe(1)
+  expect(app.shows('text:Interim message.')).toBe(false)
+  await app.press(finished); await app.waitFor('text:First thought paragraph 0.')
+  expect(app.count('id:think-toggle-thought:a1')).toBe(0)
+  await app.scroll('id:thread', 1000); await app.waitFor('id:process-pinned')
+  expect(app.count('id:process-pinned >> text:Ran commands · 12s')).toBe(1)
+  expect(app.count('id:think-collapse-reading')).toBe(0)
+  await app.scroll('id:thread', 10000); await app.waitFor('text:Interim message.')
+  expect(app.count('id:think-collapse-thought:a2')).toBe(0)
+  expect(app.count('id:think-summary-process:t6')).toBe(0)
+}, long)
 
-test('bottom collapse folds both thoughts across process disclosure and chat navigation', async () => {
+test('streaming and remounting respect disclosure; the pinned header collapses to the answer', async () => {
   const app = await chat()
-  await app.scroll('id:thread', 2000)
-  await app.waitFor('id:think-collapse-thought:a2')
-  await app.press('id:think-collapse-thought:a2')
-  await app.waitFor(summary)
-  expect(app.count('text:Think · 2')).toBe(1)
-  expect(app.shows('id:step-files')).toBe(true)
-  expect(app.shows('text:First thought paragraph 0.')).toBe(false)
-  expect(app.shows('text:Second independent thought.')).toBe(false)
-  await app.press('id:process')
-  await app.waitFor(summary, { state: 'gone' })
-  await app.scroll('id:thread', -600)
-  await app.press('id:process')
-  await app.waitFor(summary)
-  await app.press('id:mount-chat')
-  await app.waitFor('id:thread', { state: 'gone' })
-  await app.press('id:mount-chat')
-  await app.waitFor('id:process'); await app.press('id:process')
-  await app.waitFor(summary); await app.press(summary)
+  await app.waitFor('text:Analyzing the request'); await app.press(running)
   await app.waitFor('text:First thought paragraph 0.')
-  await app.scroll('id:thread', 2000)
-  await app.waitFor('text:Second independent thought.')
-}, LONG)
+  await app.press('id:grow'); await app.scroll('id:thread', 10000); await app.waitFor('text:New thought 1.')
+  await app.press('id:mount-chat'); await app.waitFor('id:thread', { state: 'gone' }); await app.press('id:mount-chat')
+  await app.waitFor('text:First thought paragraph 0.')
+  await app.press(running); await app.press('id:grow'); await app.wait(250)
+  expect(app.count('text:First thought paragraph 0.')).toBe(0)
+  expect(app.count('text:New thought 2.')).toBe(0)
+  await app.press('id:finish')
+  await app.waitFor('text:Final answer.')
+  expect(app.shows('text:New thought 2.')).toBe(false)
+  await app.press(finished); await app.scroll('id:thread', 1000); await app.waitFor('id:process-pinned')
+  await app.press('id:process-pinned'); await app.waitFor('text:Final answer.')
+  expect(app.count('id:process-pinned')).toBe(0)
+  expect(app.shows('text:First thought paragraph 0.')).toBe(false)
+}, long)

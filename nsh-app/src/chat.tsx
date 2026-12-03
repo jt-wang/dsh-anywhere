@@ -2,9 +2,10 @@
 // between them the turn process ("Running commands" while it works, "Completed, 3 tool calls" after), which
 // opens to the Think text and one row per tool call. Everything comes from DSH's own session/follow stream.
 import { BlankChat } from './blankchat.tsx'
+import { PresentedCard } from './presented.tsx'
 import { cleanup, computed, createMotion, effect, Image, untracked, keyboardFrame, LayoutAnimation, List, safeAreaInsets, signal, Text, View, type InputRef, type ListRef } from 'nsh'
 import { Input, TextView } from 'nsh/base'
-import { continuableCode, doneTitle, Fold, headline, keepUnchanged, liveText, toolLabel, turnEnds, type Attached, type Entry, type LiveLine, type Row, type Step, type Todo } from './fold.ts'
+import { continuableCode, finishedTitle, Fold, headline, keepUnchanged, liveText, toolLabel, turnEnds, type Attached, type Entry, type LiveLine, type Row, type Step, type Todo } from './fold.ts'
 import { appActive, asks, connection, dsh, interfaceError, offlineCache, openInterface, pending, trying } from './state.ts'
 import { readable, S } from './strings.ts'
 import { ModelPicker } from './picker.tsx'
@@ -32,7 +33,7 @@ import { addressOf, composerOf, followUp, interruptChild, type Child, type Subag
 import { followChildren, SubagentsDock, SubagentsSheet } from './subagents.tsx'
 import { ActivityDock, ActivityPanel, followDetails, type ChatActivity } from './activity.tsx'
 import { mentionsInto } from './files.ts'
-import { followsEnd } from './scroll.ts'
+import { END_SLACK, followsEnd, showLatest } from './scroll.ts'
 import { Continuation, type ContinuationView as ContinuationState } from './continuation.ts'
 import { ContinuationView } from './continuation-view.tsx'
 import { C } from './continuation-strings.ts'
@@ -43,15 +44,16 @@ import { composerState } from './chat-state.ts'
 type Process = Extract<Row, { kind: 'process' }>
 type CommandRow = Extract<Row, { kind: 'command' }>
 /** A cell: a row, or, while its turn is open, one entry of that turn. Small cells keep the list's measuring cheap and its scroll position steady. */
-type Item = Row | { kind: 'entry'; id: string; processId: string; entry: Entry } | { kind: 'thinkSummary'; id: string; processId: string; count: number } | { kind: 'outgoing'; id: string; message: Outgoing } | { kind: 'working'; id: string }
-const foldedBySession = new Map<string, Set<string>>()
+type Item = Row | { kind: 'entry'; id: string; processId: string; entry: Entry; last: boolean } | { kind: 'outgoing'; id: string; message: Outgoing } | { kind: 'working'; id: string }
+const openBySession = new Map<string, Set<string>>()
 const LINE = 22
+const ESTIMATED_ROW = 48, TOP_PADDING = 21, BOTTOM_PADDING = 4
 let requestCounter = 0
 
 /** A child chat: a subagent of `parentSessionId`, read and continued through its parent, as Desktop opens it. */
 export interface ChildOf { parentSessionId: string; subagent: Subagent }
 
-export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => void; isCurrent?: () => boolean; child?: ChildOf; onOpenChild?: (child: Child) => void; activity?: ChatActivity; where?: { title: string; path: string }; at?: string }) {
+export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => void; onComputer?: () => void; isCurrent?: () => boolean; child?: ChildOf; onOpenChild?: (child: Child) => void; activity?: ChatActivity; where?: { title: string; path: string }; at?: string }) {
   const child = props.child
   const composer = child ? composerOf(child.subagent.mode) : 'compose'
   const cache = offlineCache()
@@ -59,7 +61,7 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
   const copiedAt = signal(saved?.at ?? 0)
   const live = signal(false)
   effect(() => { if (connection() !== 'online') live.set(false) })
-  const fold = new Fold()
+  const fold = new Fold(trying())
   const rows = signal<Row[]>(saved?.rows ?? [])
   const running = signal(false)
   const model = signal<Selection | undefined>(undefined)
@@ -99,9 +101,8 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
   const composerHeight = signal(LINE)
   const paneWidth = signal(0)
   const contentInset = () => conversationInset(paneWidth())
-  const open = signal<Set<string>>(new Set())
-  const foldedThinking = signal(foldedBySession.get(props.sessionId) ?? new Set<string>())
-  const scrollY = signal(0)
+  const open = signal(openBySession.get(props.sessionId) ?? new Set<string>())
+  const firstVisibleId = signal<string | undefined>(undefined)
   const following = signal(!props.at)
   let userMoved = false, touching = false
   const insets = safeAreaInsets()
@@ -184,15 +185,7 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
     const next = rows().flatMap((r): Item[] => {
       if (r.kind === 'user' && arrivedAs.has(r.id)) return [{ ...r, id: arrivedAs.get(r.id)! }]
       if (r.kind !== 'process' || !open().has(r.id)) return [r]
-      const cells: Item[] = [r]
-      let summary: Extract<Item, { kind: 'thinkSummary' }> | undefined
-      for (const entry of r.entries) {
-        if (entry.kind === 'think' && foldedThinking().has(r.id)) {
-          if (!summary) { summary = { kind: 'thinkSummary', id: `${r.id}/thinking`, processId: r.id, count: 0 }; cells.push(summary) }
-          summary.count++
-        } else cells.push({ kind: 'entry', id: `${r.id}/${entry.id}`, processId: r.id, entry })
-      }
-      return cells
+      return [r, ...r.entries.map((entry, index): Item => ({ kind: 'entry', id: `${r.id}/${entry.id}`, processId: r.id, entry, last: index === r.entries.length - 1 }))]
     })
     if (awaitingFirstStep(rows(), running())) next.push({ kind: 'working', id: 'working' })
     for (const o of outbox()) if (!o.held) next.push({ kind: 'outgoing', id: o.id, message: o })
@@ -215,33 +208,28 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
       heights.set(id, h); measured.update((n) => n + 1)
     }
   }
-  // Offer the reply's collapse control while a long thought's header is offscreen.
-  const readingThink = computed(() => {
-    measured(); const y = scrollY(), bottom = y + viewport(); let top = 21
-    for (const item of items()) {
-      const height = heights.get(item.id) ?? 48
-      if (item.kind === 'entry' && item.entry.kind === 'think' && top + 32 < y && top + height > y + 44 && top < bottom) return item.processId
-      top += height
-    }
-    return undefined
+  // NSH has no list content-size event, so apply row height changes to the last reported content size.
+  const measuredContent = computed(() => {
+    measured()
+    return items().reduce((h, item) => h + (heights.get(item.id) ?? ESTIMATED_ROW), TOP_PADDING + BOTTOM_PADDING)
   })
-  const toggleThinking = (id: string) => {
-    following.set(false)
-    const next = new Set(foldedThinking())
-    next.has(id) ? next.delete(id) : next.add(id)
-    if (next.size) foldedBySession.set(props.sessionId, next); else foldedBySession.delete(props.sessionId)
-    foldedThinking.set(next)
-    setTimeout(() => {
-      const index = items().findIndex(item => (item.kind === 'thinkSummary' || (item.kind === 'entry' && item.entry.kind === 'think')) && item.processId === id)
-      if (index >= 0) scrollTop(index)
-    }, 30)
-  }
+  const scrollGeometry = signal({ offset: 0, content: 0, measured: 0 })
+  const latest = computed(() => {
+    const { offset, content, measured } = scrollGeometry()
+    return loaded() && placed() && showLatest({ offset, viewport: viewport(), content: content + measuredContent() - measured })
+  })
+  // The first visible cell owns the header only while it is inside an open process.
+  const pinned = computed(() => {
+    const id = firstVisibleId(), item = id === undefined ? undefined : byId().get(id)
+    const process = item?.kind === 'entry' ? byId().get(item.processId) : undefined
+    return process?.kind === 'process' ? [process] : []
+  })
   const anchor = signal<string | undefined>(undefined)
   const below = () => {
     measured(); const a = anchor(), all = items(); const i = a ? all.findIndex((x) => x.id === a) : -1
     if (i < 0) return -1
     let h = 0
-    for (let j = i; j < all.length; j++) h += heights.get(all[j]!.id) ?? 48
+    for (let j = i; j < all.length; j++) h += heights.get(all[j]!.id) ?? ESTIMATED_ROW
     return h
   }
   // While the turn fits, each growth keeps the end in sight; a reply that outgrew the screen goes on out of sight: offer
@@ -260,11 +248,23 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
 
   // The last answer of each finished turn carries its Copy button, as in ChatGPT's and Claude's apps.
   const ends = computed(() => turnEnds(rows(), running()))
+  const footers = computed(() => {
+    const map = new Map<string, string>(), list = rows()
+    list.forEach((row, i) => { if (row.kind === 'assistant' && ends().has(row.id)) { const next = list[i + 1]; map.set(next?.kind === 'presented' ? next.id : row.id, row.text) } })
+    return map
+  })
   const lastProcess = computed(() => { const r = rows(); for (let i = r.length - 1; i >= 0; i--) if (r[i]!.kind === 'process') return i === r.length - 1 || r.slice(i + 1).every((x) => x.kind !== 'user') ? r[i]!.id : ''; return '' })
   const workRow = computed(() => awaitingFirstStep(rows(), running()) ? 'working' : lastProcess())
   // Pending human input is not Working, even if DSH still marks the turn running. Covered native pages stay mounted.
   const workActive = () => { asks(); return running() && appActive() && props.isCurrent?.() !== false && !error() && (trying() || connection() === 'online') && !pending.sessionsWaiting().includes(props.sessionId) }
-  const toggle = (id: string) => { LayoutAnimation.configureNext(LayoutAnimation.create(180, 'easeInEaseOut', 'opacity')); open.update((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n }) }
+  const toggle = (id: string, fromPinned = false) => {
+    following.set(false)
+    LayoutAnimation.configureNext(LayoutAnimation.create(180, 'easeInEaseOut', 'opacity'))
+    const next = new Set(open()); next.has(id) ? next.delete(id) : next.add(id)
+    if (next.size) openBySession.set(props.sessionId, next); else openBySession.delete(props.sessionId)
+    open.set(next)
+    if (fromPinned) setTimeout(() => { const i = items().findIndex(item => item.id === id); if (i >= 0) scrollTop(i) }, 30)
+  }
   const canSend = computed(() => (Boolean(draft().trim()) || attached().length > 0) && !uploading())
   let guardNextStop = false, stopAfter = 0
   // Stop replaces Send under the finger. Ignore a second tap for 1.5 s from that swap.
@@ -371,34 +371,34 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
       <ConnectionBar />
       <SavedCopy at={!live() || connection() !== 'online' ? copiedAt() : 0} failed={cache?.failed() ?? false} />
       <View class="flex-1" onTouchStart={() => { userMoved = true; touching = true; if (todosOpen()) todosOpen.set(false) }} onTouchEnd={() => { touching = false }} onTouchCancel={() => { touching = false }}>
-      <List ref={list} each={cells()} keyExtractor={(r) => r.id} estimatedItemSize={48} testID="thread" style={{ flex: 1, opacity: placed() ? 1 : 0 }} class="transition-opacity duration-150" scrollbar={false}
+      <List ref={list} each={cells()} keyExtractor={(r) => r.id} estimatedItemSize={ESTIMATED_ROW} testID="thread" style={{ flex: 1, opacity: placed() ? 1 : 0 }} class="transition-opacity duration-150" scrollbar={false}
         onLayout={(e) => viewport.set(e.bounds.size.height)}
         maintainVisibleContentPosition={{}} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled"
-        contentStyle={{ paddingHorizontal: contentInset(), paddingTop: 21, paddingBottom: 4 }} scrollEventThrottle={50}
+        contentStyle={{ paddingHorizontal: contentInset(), paddingTop: TOP_PADDING, paddingBottom: BOTTOM_PADDING }} scrollEventThrottle={50}
         onScrollDragStart={() => { userMoved = true }}
-        onScroll={(e) => { scrollY.set(e.offset.y); if (e.offset.y + e.size.height >= e.contentSize.height - 24) following.set(true); else if (userMoved) following.set(false) }}>
+        onViewableItemsChange={({ viewableItems }) => firstVisibleId.set(viewableItems[0]?.key)}
+        onScroll={(e) => {
+          scrollGeometry.set({ offset: e.offset.y, content: e.contentSize.height, measured: measuredContent() })
+          if (e.offset.y + e.size.height >= e.contentSize.height - END_SLACK) following.set(true); else if (userMoved) following.set(false)
+        }}>
         {(r) => {
           let last: Item
           const item = computed(() => last = byId().get(r().id) ?? last)
           return <RowView sessionId={props.sessionId} item={item} line={line} live={() => running() && r().id === lastProcess()} open={() => open().has(r().id)} toggle={() => toggle(r().id)}
           animateWork={() => workActive() && r().id === workRow()}
-          toggleThinking={toggleThinking}
           canResend={() => lastFailure()?.id === r().id && !!resendPrompt()} resend={resend}
           continuation={{ visible: () => failedEnding() !== undefined && r().id === `failure:${failedEnding()}`, state: continuationState, blocked: continuationBlocked, send: continueGeneration, refresh: refreshContinuation }}
-          onHeight={(h) => measure(r().id, h)} busy={running} retry={(o) => deliver(o)} discard={drop} ends={() => ends().has(r().id)} fresh={fresh} /> }}
+          onHeight={(h) => measure(r().id, h)} busy={running} retry={(o) => deliver(o)} discard={drop} computer={props.onComputer} footer={() => footers().get(r().id) ?? ''} fresh={fresh} /> }}
       </List>
-      <If when={readingThink()}>
-        <View class="absolute top-0 left-0 right-0 h-[34px] flex-row items-center justify-between bg-background border-b border-border" style={{ paddingHorizontal: contentInset() }}>
-          <Text class="text-muted-foreground text-[12px] leading-[18px] font-medium">{S.think}</Text>
-          <View role="button" testID="think-collapse-reading" accessibilityLabel={S.collapseThink} onPress={() => { const id = readingThink(); if (id) toggleThinking(id) }} class="h-full flex-row items-center gap-1 active:opacity-60">
-            <Chevron dir="up" font={12} /><Text class="text-muted-foreground text-[13px]">{S.collapseThink}</Text>
-          </View>
+      <Each of={pinned()} key={p => p.id}>{p => (
+        <View class="absolute top-0 left-0 right-0 bg-background border-b border-border" style={{ paddingHorizontal: contentInset() }}>
+          <ProcessView pinned process={p} line={line} live={() => running() && p().id === lastProcess()} animateWork={() => workActive() && p().id === workRow()} open={() => true} toggle={() => toggle(p().id, true)} />
         </View>
-      </If>
+      )}</Each>
       </View>
-      <View role="button" accessibilityLabel={S.latest} testID={loaded() && !following() ? 'latest' : undefined} onPress={toEnd}
-        class={`absolute self-center w-[34px] h-[34px] rounded-full border border-border bg-card shadow-sm items-center justify-center active:opacity-70 transition-all ${loaded() && !following() ? 'opacity-100 scale-100 duration-[180ms]' : 'opacity-0 scale-90 duration-[120ms]'}`}
-        style={{ bottom: 116 + (keyboardFrame().height > 0 ? 0 : insets().bottom), transitionTimingFunction: STANDARD, pointerEvents: loaded() && !following() ? 'auto' : 'none' }}>
+      <View role="button" accessibilityLabel={S.latest} testID={latest() ? 'latest' : undefined} onPress={toEnd}
+        class={`absolute self-center w-[34px] h-[34px] rounded-full border border-border bg-card shadow-sm items-center justify-center active:opacity-70 transition-all ${latest() ? 'opacity-100 scale-100 duration-[180ms]' : 'opacity-0 scale-90 duration-[120ms]'}`}
+        style={{ bottom: 116 + (keyboardFrame().height > 0 ? 0 : insets().bottom), transitionTimingFunction: STANDARD, pointerEvents: latest() ? 'auto' : 'none' }}>
         <Icon name="chevronDown" size={18} class="tint-foreground" />
       </View>
       <If when={props.where && loaded() && !items().length}><BlankChat title={props.where!.title} path={props.where!.path} /></If>
@@ -475,21 +475,15 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
 }
 
 /** One cell; it reads `props.item()` where it is used because the List reuses cells for other rows. */
-function RowView(props: { sessionId: string; item: () => Item; line: () => LiveLine; live: () => boolean; animateWork: () => boolean; open: () => boolean; toggle: () => void; toggleThinking: (id: string) => void; onHeight: (h: number) => void; busy: () => boolean; retry: (o: Outgoing) => void; discard: (id: string) => void; ends: () => boolean; fresh: (id: string) => boolean; canResend: () => boolean; resend: () => void; continuation: { visible: () => boolean; state: () => ContinuationState; blocked: () => 'offline' | 'draft' | undefined; send: () => void; refresh: () => void } }) {
+function RowView(props: { sessionId: string; item: () => Item; line: () => LiveLine; live: () => boolean; animateWork: () => boolean; open: () => boolean; toggle: () => void; onHeight: (h: number) => void; busy: () => boolean; retry: (o: Outgoing) => void; discard: (id: string) => void; computer?: () => void; footer: () => string; fresh: (id: string) => boolean; canResend: () => boolean; resend: () => void; continuation: { visible: () => boolean; state: () => ContinuationState; blocked: () => 'offline' | 'draft' | undefined; send: () => void; refresh: () => void } }) {
   const kind = () => props.item().kind
   const sent = () => { const i = props.item(); return i.kind === 'outgoing' ? [i.message] : [] }
   const text = () => (props.item() as { text?: string }).text ?? ''
   const process = () => (kind() === 'process' ? [props.item() as Process] : [])
   const entry = () => { const i = props.item(); return i.kind === 'entry' ? [i] : [] }
   return (
-    <View class={kind() === 'entry' || kind() === 'thinkSummary' || (kind() === 'process' && props.open()) ? 'pb-[6px]' : 'pb-4'} onLayout={(e) => props.onHeight(e.bounds.size.height)}>
-      <Each of={entry()} key={(e) => e.id}>{(e) => <EntryView entry={() => e().entry} toggle={() => props.toggleThinking(e().processId)} />}</Each>
-      <Each of={kind() === 'thinkSummary' ? [props.item() as Extract<Item, { kind: 'thinkSummary' }>] : []} key={(s) => s.id}>{(s) => (
-        <View role="button" testID={`think-summary-${s().processId}`} accessibilityLabel={S.expandThink} accessibilityState={{ expanded: false }} onPress={() => props.toggleThinking(s().processId)}
-          class="ml-[2px] pl-[14px] border-l border-border self-stretch flex-row items-center gap-1 py-2 active:opacity-60">
-          <Text class="text-muted-foreground text-[12px] leading-[18px] font-medium">{`${S.think} · ${s().count}`}</Text><Chevron dir="down" font={12} />
-        </View>
-      )}</Each>
+    <View class={kind() === 'entry' && (props.item() as Extract<Item, { kind: 'entry' }>).last ? 'pb-3' : kind() === 'entry' || (kind() === 'process' && props.open()) ? 'pb-[6px]' : 'pb-4'} onLayout={(e) => props.onHeight(e.bounds.size.height)}>
+      <Each of={entry()} key={(e) => e.id}>{(e) => <EntryView entry={() => e().entry} />}</Each>
       <If when={kind() === 'user'}>
         <View class="items-end">
           <SentAttachments sessionId={props.sessionId} items={() => (props.item() as { attachments?: Attached[] }).attachments ?? []} />
@@ -509,9 +503,10 @@ function RowView(props: { sessionId: string; item: () => Item; line: () => LiveL
         <View class="self-stretch" onLongPress={() => messageMenu(text(), true)} testID="reply" style={m.style}>
           <TextView markdown={text()} codeBlockActions={[{ id: 'copy', label: S.copy }]} options={{ streaming: Boolean((props.item() as { streaming?: boolean }).streaming) }} links="open"
             classes={{ root: 'text-foreground text-[15px] leading-[23px]', code: 'font-mono text-[13px] bg-secondary rounded-[4px]', codeBlock: 'font-mono text-[12px] leading-[18px] bg-card border border-border rounded-[10px]' }} />
-          <If when={props.ends()}><CopyButton text={text} /></If>
         </View>
       ) }}</Each>
+      <If when={kind() === 'presented'}><View class="gap-2"><Each of={(props.item() as Extract<Row, { kind: 'presented' }>).files ?? []} key={f => `${f.seq}:${f.index}`}>{f => <PresentedCard sessionId={props.sessionId} file={f()} computer={props.computer} />}</Each></View></If>
+      <If when={props.footer()}><CopyButton text={props.footer} /></If>
       <Each of={process()} key={(p) => p.id}>{(p) => <ProcessView process={p} line={props.line} live={props.live} animateWork={props.animateWork} open={props.open} toggle={props.toggle} />}</Each>
     </View>
   )
@@ -548,16 +543,16 @@ function latestInterfaces(steps: Step[]): Step[] {
   return [...byTitle.values()]
 }
 
-function ProcessView(props: { process: () => Process; line: () => LiveLine; live: () => boolean; animateWork: () => boolean; open: () => boolean; toggle: () => void }) {
-  const h = () => headline(props.process(), props.live())
-  const title = () => h().label === 'done' ? doneTitle(props.process().steps) : liveText(props.line(), h().label)
+function ProcessView(props: { pinned?: boolean; process: () => Process; line: () => LiveLine; live: () => boolean; animateWork: () => boolean; open: () => boolean; toggle: () => void }) {
+  const h = () => headline(props.process(), props.live() && props.process().endedAt === undefined)
+  const title = () => h().label === 'done' ? finishedTitle(props.process()) : liveText(props.line(), h().label)
   return (
     <View class="self-stretch">
-      <View role="button" testID="process" onPress={props.toggle} hitSlop={{ top: 8, bottom: 8 }} class="self-stretch flex-row items-center gap-[6px] py-[4px] active:opacity-60">
+      <View role="button" testID={props.pinned ? 'process-pinned' : 'process'} accessibilityLabel={title()} accessibilityState={{ expanded: props.open() }} onPress={props.toggle} hitSlop={{ top: 8, bottom: 8 }} class="self-stretch flex-row items-center gap-[6px] py-[4px] active:opacity-60">
         <WorkingText title={title} active={() => props.animateWork() && h().label !== 'done'} />
         <View class={`transition-transform duration-200 ${props.open() ? 'rotate-90' : 'rotate-0'}`}><Chevron dir="right" font={13} class={props.live() ? 'tint-foreground' : 'tint-muted-foreground'} /></View>
       </View>
-      {latestInterfaces(props.process().steps).map((s) => (
+      {(props.pinned ? [] : latestInterfaces(props.process().steps)).map((s) => (
         <View role="button" testID={`interface-${s.callId}`} onPress={() => openInterface(s.callId, s.title)} class="mt-2 self-stretch flex-row items-center gap-3 rounded-[12px] border border-border bg-card px-[14px] py-[12px] active:bg-secondary">
           <Text class="flex-1 text-foreground text-[15px] leading-[21px] font-medium line-clamp-1">{s.title}</Text>
           <Chevron dir="right" font={14} />
@@ -567,25 +562,14 @@ function ProcessView(props: { process: () => Process; line: () => LiveLine; live
   )
 }
 
-/** One entry of an open turn, indented under it: Think with its formatted text, or a tool call. */
-function EntryView(props: { entry: () => Entry; toggle: () => void }) {
-  const think = () => { const e = props.entry(); return e.kind === 'think' ? [e] : [] }
+/** Each entry is indented under the turn's single disclosure. */
+function EntryView(props: { entry: () => Entry }) {
+  const text = () => { const e = props.entry(); return e.kind !== 'step' ? [e] : [] }
   const step = () => { const e = props.entry(); return e.kind === 'step' ? [e.step] : [] }
   return (
     <View class="ml-[2px] pl-[14px] border-l border-border">
-      <Each of={think()} key={(e) => e.id}>{(e) => (
-        <View class="self-stretch gap-[2px]">
-          <View role="button" testID={`think-toggle-${e().id}`} accessibilityLabel={S.collapseThink} accessibilityState={{ expanded: true }} onPress={props.toggle}
-            class="self-stretch flex-row items-center gap-1 py-2 active:opacity-60">
-            <Text class="text-muted-foreground text-[12px] leading-[18px] font-medium">{S.think}</Text><Chevron dir="up" font={12} />
-          </View>
-          {/* formatted, as DSH Desktop shows expanded thinking */}
-          <TextView markdown={e().text} classes={{ root: 'text-muted-foreground text-[13px] leading-5', code: 'font-mono text-[12px]', codeBlock: 'font-mono text-[12px] bg-card border border-border rounded-[8px]' }} />
-          <View role="button" testID={`think-collapse-${e().id}`} accessibilityLabel={S.collapseThink} onPress={props.toggle}
-            class="self-start flex-row items-center gap-1 rounded-[8px] border border-border bg-card px-3 py-2 my-2 active:bg-secondary">
-            <Chevron dir="up" font={12} /><Text class="text-muted-foreground text-[13px]">{S.collapseThink}</Text>
-          </View>
-        </View>
+      <Each of={text()} key={(e) => e.id}>{(e) => (
+        <TextView markdown={e().text} classes={{ root: e().kind === 'think' ? 'text-muted-foreground text-[13px] leading-5' : 'text-foreground text-[14px] leading-[21px]', code: 'font-mono text-[12px]', codeBlock: 'font-mono text-[12px] bg-card border border-border rounded-[8px]' }} />
       )}</Each>
       <Each of={step()} key={(st) => st.callId}>{(st) => <StepView step={st()} />}</Each>
     </View>

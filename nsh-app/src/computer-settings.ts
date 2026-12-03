@@ -7,16 +7,19 @@ import { DshError, type Dsh } from './dsh.ts'
 import { saveDesktopSetting, settingFields, type DesktopConfiguration, type Json, type SettingEdit, type SettingsNamespace } from './desktop-settings.ts'
 import { listBundles, SELF, type Bundle } from './plugins.ts'
 import { capabilityNamespace } from './capability-settings.ts'
+import { readFailure, type ReadFailure } from './read-failure.ts'
 
 export { SELF }
 
-export type Load<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed' | 'unsupported' | 'forbidden' }
+export type Load<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; reason?: ReadFailure } | { kind: 'unsupported' | 'forbidden' }
 export interface PermissionCatalog { defaultOptions: { value: string; name: string; description?: string }[]; defaultPreset: string }
 type Client = Pick<Dsh, 'rpc'>
 
-const loadKind = (e: unknown): 'failed' | 'unsupported' | 'forbidden' => {
+const loadKind = (e: unknown): Extract<Load<never>, { kind: 'failed' | 'unsupported' | 'forbidden' }> => {
   const code = (e as { code?: string })?.code ?? ''
-  return code === 'http/403' ? 'forbidden' : code === 'http/404' || /not[-_ ]?found|unknown[-_ ]?method/i.test(code) ? 'unsupported' : 'failed'
+  if (code === 'http/403') return { kind: 'forbidden' }
+  if (code === 'http/404' || /not[-_ ]?found|unknown[-_ ]?method/i.test(code)) return { kind: 'unsupported' }
+  return { kind: 'failed', reason: readFailure(e) }
 }
 
 /** One store per link. Pages read it; a write replaces it with the computer's answer, never with what the phone sent. */
@@ -34,15 +37,16 @@ export function createComputerStore(client: () => Client, options: { info?: () =
     if (config().kind !== 'ready') config.set({ kind: 'loading' })
     if (bundles().kind !== 'ready') bundles.set({ kind: 'loading' })
     await Promise.all([
-      client().rpc<DesktopConfiguration>('settings/describe', {}).then(v => { if (at === generation) config.set({ kind: 'ready', value: v }) }, e => { if (at === generation) config.set({ kind: loadKind(e) }) }),
+      client().rpc<DesktopConfiguration>('settings/describe', {}).then(v => { if (at === generation) config.set({ kind: 'ready', value: v }) }, e => { if (at === generation) config.set(loadKind(e)) }),
       readBundles(at),
       client().rpc<PermissionCatalog>('permissionPresets/catalog', {}).then(v => { if (at === generation) catalog.set(v) }, () => {}),
       options.info?.().then(v => { if (at === generation) info.set(v) }, () => {}),
     ])
   }
   const readBundles = async (at = generation) => {
+    if (bundles().kind === 'failed') bundles.set({ kind: 'loading' })
     try { const v = await listBundles(client()); if (at === generation) bundles.set({ kind: 'ready', value: v }) }
-    catch (e) { if (at === generation) bundles.set({ kind: loadKind(e) }) }
+    catch (e) { if (at === generation) bundles.set(loadKind(e)) }
   }
   /** Whether this phone may change the computer: the companion says so (capabilities.control; a phone that may only
    * read chats gets `false`), and for settings DSH's document is writable too. */

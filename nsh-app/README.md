@@ -23,7 +23,7 @@ For changing the app. To just use it, download it from the [latest release](http
 
 ```sh
 # NSH from source (v0.3.0 lacks fixes this app needs):
-# Apply the whole-number keyboard patch below before building the Android runtime.
+# Apply the whole-number keyboard and line-height patches below before building the Android runtime.
 #   git clone https://github.com/jt-wang/nsh
 #   cd nsh && git checkout 33512ba2268774f5a8904e1532aabe37b2f2a65f
 #   cargo build --release -p nsh-cli && cargo xtask android --release --abi arm64-v8a
@@ -70,12 +70,35 @@ git -C "$NSH_SOURCE" apply --check "$PWD/ios/nsh-window-tap.patch"
 git -C "$NSH_SOURCE" apply "$PWD/ios/nsh-window-tap.patch"
 git -C "$NSH_SOURCE" apply --check "$PWD/nsh-number-pad.patch"
 git -C "$NSH_SOURCE" apply "$PWD/nsh-number-pad.patch"
+git -C "$NSH_SOURCE" apply --check "$PWD/ios/nsh-line-height.patch"
+git -C "$NSH_SOURCE" apply "$PWD/ios/nsh-line-height.patch"
+git -C "$NSH_SOURCE" apply --check "$PWD/nsh-android-emulator-host.patch"
+git -C "$NSH_SOURCE" apply "$PWD/nsh-android-emulator-host.patch"
+git -C "$NSH_SOURCE" apply --check "$PWD/nsh-android-root-focus.patch"
+git -C "$NSH_SOURCE" apply "$PWD/nsh-android-root-focus.patch"
 ```
+
+`ios/nsh-line-height.patch` keeps explicit line heights uniform when CoreText falls back to a font with extra
+leading (for example, Geist's `⌘` falls back to Hiragino on iOS). It caps additional line spacing only when the
+app sets a line height; natural line heights retain the font's metrics. TestFlight, Android release, Devices and
+Android CI apply it to their pinned NSH source; it changes only iOS code. The iOS SDK receipt requires it, the Android
+CI cache key includes it, and the release notices record it. `src/reply-lines.test.tsx` checks the reported reply,
+inline code and incremental settlement;
+run it with `--target ios` and `--target android` for actual wrapped baseline measurements.
 
 `nsh-number-pad.patch` goes into both platforms' builds (Android's release workflow applies it too). NSH's
 `NumberInput` shows a decimal pad whenever its minimum is not negative; with the patch, a whole minimum and a whole
 step get the digits-only pad (iOS `NumberPad`, Android's unsigned number keyboard), as the Settings pages' counts,
 seconds and kilobytes need.
+
+`nsh-android-emulator-host.patch` makes `nsh test --target android` connect the emulator directly to the dev server
+at `10.0.2.2`. An adb transport drop under load no longer tears down the test connection with “the host left”.
+Physical devices still use `adb reverse`. Only `nsh test` changes; app builds are unaffected.
+
+`nsh-android-root-focus.patch` gives NSH's root view focus at startup when Android leaves it unset in touch mode,
+so keyboard shortcuts work before any text field has been focused. The Android probe in `tools/header-check.sh`
+presses F12 to tell the test it has finished with a screen. The app binds no shortcuts, so only the device check
+applies this patch.
 
 ```sh
 ios/build.sh                                      # → ios/build/DSH.app for the simulator

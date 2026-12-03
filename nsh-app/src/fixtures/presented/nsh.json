@@ -1,0 +1,4 @@
+{
+  "name": "Presented files checks",
+  "capabilities": { "host": ["haptic", "presented.share", "presented.saveImage", "voice.settings"], "network": { "hosts": ["*"] }, "clipboard": true }
+}

@@ -1,0 +1,26 @@
+diff --git a/crates/nsh-platform-ios/src/text.rs b/crates/nsh-platform-ios/src/text.rs
+index 4fa1bae..fdb68d2 100644
+--- a/crates/nsh-platform-ios/src/text.rs
++++ b/crates/nsh-platform-ios/src/text.rs
+@@ -978,6 +978,7 @@ fn paragraph_style(text: &AttributedText) -> CFRetained<CTParagraphStyle> {
+         TextAlign::Justify => CTTextAlignment::Justified,
+     };
+     let line_height = text.spans.first().map_or(0.0, |s| s.style.line_height.0) as CGFloat;
++    let line_spacing: CGFloat = 0.0;
+     let setting = |spec, value: *const c_void, size| CTParagraphStyleSetting {
+         spec,
+         valueSize: size,
+@@ -1012,6 +1013,13 @@ fn paragraph_style(text: &AttributedText) -> CFRetained<CTParagraphStyle> {
+                 size_of::<CGFloat>(),
+             ));
+         }
++        // Fallback fonts can add leading beyond MaximumLineHeight (Hiragino's ⌘ adds 8pt).
++        // An explicit line height fixes baseline spacing; natural line heights keep font leading.
++        settings.push(setting(
++            CTParagraphStyleSpecifier::MaximumLineSpacing,
++            (&raw const line_spacing).cast(),
++            size_of::<CGFloat>(),
++        ));
+     }
+     // SAFETY: every setting points at a live value of the declared size.
+     unsafe { CTParagraphStyle::new(settings.as_ptr(), settings.len()) }

@@ -13,6 +13,7 @@ import { descriptionOf, listed, outcomeOf, setBundle, titleOf, type Bundle, type
 import { fill, pluginStrings, reasonOf } from './plugins-strings.ts'
 import { computerStrings } from './computer-settings-strings.ts'
 import { createComputerStore, updateTarget, type ComputerStore, type VersionList } from './computer-settings.ts'
+import { Reading, ReadFailureCard, StatusCard, statusWords } from './settings-status.tsx'
 
 const lang = () => (language() === 'system' ? locale() : language())
 const words = () => pluginStrings(lang())
@@ -127,31 +128,33 @@ export function PluginsPage(props: { client?: () => Pick<Dsh, 'rpc'>; store?: Co
   }
   const Group = (p: { label: string; items: Bundle[] }) => (
     <If when={p.items.length}>
-      <Text class="px-2 pt-5 pb-[6px] text-muted-foreground text-[13px] font-medium">{p.label}</Text>
+      <View class="px-2 pt-5 pb-[6px]"><Text class="text-muted-foreground text-[13px] font-medium">{p.label}</Text></View>
       <View class="rounded-[14px] bg-card border border-border overflow-hidden">
         {p.items.map((b, i) => <Row b={b} first={i === 0} />)}
       </View>
     </If>
   )
   const state = () => store.bundles()
+  const retry = () => void store.readBundles()
+  const failureReason = () => { const s = state(); return s.kind === 'failed' ? s.reason ?? 'failed' : 'forbidden' }
   const body = (
     <>
       <View class="px-2 pt-3"><Text class="text-muted-foreground text-[13px] leading-[18px]">{words().hint}</Text></View>
       <If when={state().kind === 'ready' && !control()}>
         <View testID="plugins-view-only" class="mt-3 rounded-[12px] bg-secondary px-3 py-[10px]"><Text class="text-foreground text-[13px] leading-[18px]">{more().readOnly}</Text></View>
       </If>
-      <If when={state().kind === 'loading'}><Text testID="plugins-loading" class="px-2 pt-5 text-muted-foreground text-[15px]">{words().loading}</Text></If>
-      <If when={state().kind === 'failed' || state().kind === 'unsupported' || state().kind === 'forbidden'}>
-        <View testID={`plugins-${state().kind === 'forbidden' ? 'readOnly' : state().kind}`} class="mt-5 rounded-[14px] bg-card border border-border px-[14px] py-3 gap-3">
-          <Text class="text-foreground text-[15px] leading-[21px]">{state().kind === 'forbidden' ? words().readOnly : state().kind === 'unsupported' ? words().unsupported : words().failed}</Text>
-          <If when={state().kind === 'failed'}>
-            <View role="button" testID="plugins-retry" onPress={() => void store.readBundles()} class="self-start rounded-full bg-primary px-4 h-[36px] justify-center active:opacity-80"><Text class="text-primary-foreground text-[14px] font-medium">{words().retry}</Text></View>
-          </If>
+      <If when={state().kind === 'loading'}><Reading testID="plugins-loading" /></If>
+      <If when={state().kind === 'unsupported'}>
+        <View class="mt-5"><StatusCard testID="plugins-unsupported" title={statusWords().pluginsOld} body={statusWords().pluginsOldBody} /></View>
+      </If>
+      <If when={state().kind === 'failed' || state().kind === 'forbidden'}>
+        <View class="mt-5">
+          <ReadFailureCard testID={state().kind === 'forbidden' ? 'plugins-readOnly' : 'plugins-failed'} name={statusWords().pluginsName} reason={failureReason()} retryId="plugins-retry" retry={retry} forbiddenBody={statusWords().pluginsForbiddenBody} />
         </View>
       </If>
       <If when={state().kind === 'ready'}>
         {(() => { const s = state() as { kind: 'ready'; value: Bundle[] }; const g = listed(s.value); return g.extensions.length + g.more.length === 0
-          ? <Text testID="plugins-empty" class="px-2 pt-5 text-muted-foreground text-[15px]">{words().empty}</Text>
+          ? <View class="px-2 pt-5"><Text testID="plugins-empty" class="text-muted-foreground text-[15px]">{words().empty}</Text></View>
           : <><Group label={words().extensions} items={g.extensions} /><Group label={words().more} items={g.more} /></> })()}
       </If>
     </>

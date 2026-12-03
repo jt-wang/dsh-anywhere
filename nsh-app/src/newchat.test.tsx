@@ -156,18 +156,31 @@ test('offline, the listing says the computer can\'t be reached and Try again lis
   const c = computer({ 'folders/list': (req) => (++n === 1 ? { error: 'unreachable' } : ok(listing(argsOf(req).path ?? HOME))) })
   const app = await open('./fixtures/newchat.tsx', { network: c.network as any })
   await app.press('id:add-workspace')
-  await app.waitFor('text:Can’t reach your computer. Check that it is on and DSH is running.')
+  await app.waitFor('id:folders-status')
+  await app.waitFor('text:Can’t reach your computer')
+  expect(app.shows('id:folder-Documents')).toBe(false)
   expect(app.shows('id:folder-search')).toBe(true)
   expect(app.shows('id:recent-w-api')).toBe(true)
   await app.press('id:folders-retry')
   await app.waitFor('id:folder-Documents')
+  expect(app.shows('id:folders-status')).toBe(false)
 })
 
 test('a folder outside home is refused in the phone\'s words', async () => {
-  const c = computer({ 'folders/list': (req) => (argsOf(req).path ? refused('directory-picker/outside-home', 'outside the home folder and the workspaces') : ok(listing(HOME))) })
+  const c = computer({ 'folders/list': (req) => {
+    const path = argsOf(req).path ?? HOME
+    return path === `${HOME}/code` ? refused('directory-picker/outside-home', 'outside the home folder and the workspaces') : ok(listing(path))
+  } })
   const app = await sheet(c)
   await app.press('id:folder-code')
   await app.waitFor('text:The phone opens folders only in your home folder and your workspaces.')
+  expect(app.shows('id:folders-refused')).toBe(true)
+  expect(app.shows('id:folders-retry')).toBe(false)
+  expect(app.shows('id:folder-code')).toBe(false)
+  expect(app.shows('id:folder-Documents')).toBe(false)
+  expect(app.shows('id:recent-w-api')).toBe(true)
+  await app.press('id:recent-w-api')
+  await app.waitFor('id:folder-src')
 })
 
 test('rows and buttons say what they are to a screen reader', async () => {

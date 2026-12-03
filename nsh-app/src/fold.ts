@@ -21,22 +21,27 @@ export interface Step { callId: string; tool: string; title: string; kind: StepK
 export interface Call extends Step { endedAt?: number }
 /** The tool calls of one turn, by the turn number DSH writes on each call. */
 export interface Turn { id: string; turn: number | undefined; calls: Call[] }
+export interface PresentedFile { seq: number; index: number; path: string; description?: string }
 export type Row =
+  | { kind: 'presented'; id: string; turn?: number; files: PresentedFile[]; at: number }
   | { kind: 'user'; id: string; text: string; attachments: Attached[]; at: number; rpcId?: string }
   | { kind: 'notice'; id: string; text: string; at: number; source?: 'retry'; rpcId?: string }
   | { kind: 'assistant'; id: string; text: string; at: number; streaming: boolean }
-  | { kind: 'process'; id: string; steps: Step[]; entries: Entry[]; at: number }
+  | { kind: 'process'; id: string; steps: Step[]; entries: Entry[]; at: number; startedAt?: number; endedAt?: number; unsuccessful?: boolean }
   | { kind: 'command'; id: string; line: string; state: CommandState; text: string; at: number }
   /** A turn that ended in an error or was stopped: what Desktop shows under it (`failureCopy` words it). */
   | { kind: 'failure'; id: string; code?: string; message: string; at: number; promptId?: string }
 export type CommandState = 'running' | 'success' | 'error'
 /** What a turn did, in order, as DSH Desktop lists it when the turn is opened. */
-export type Entry = { kind: 'think'; id: string; text: string } | { kind: 'step'; id: string; step: Step }
+export type Entry = { kind: 'think' | 'say'; id: string; text: string } | { kind: 'step'; id: string; step: Step }
 /** A photo or file sent with a message; a photo's bytes come from session/attachment. */
 export interface Attached { kind: 'image' | 'file'; attachmentId: string; name: string; bytes: number; width?: number; height?: number }
 export type ProcessLabel = 'analyzing' | 'commands' | 'read' | 'edit' | 'search' | 'web' | 'plan' | 'tools' | 'done'
 
-type Item =
+interface TurnMarker { type: 'turn'; seq: number; startedAt?: number; endedAt?: number; unsuccessful?: boolean }
+type Item = TurnMarker
+  | { type: 'delivery'; turn: number; files: PresentedFile[]; at: number }
+  | { type: 'end'; turn?: number }
   | { type: 'user'; id: string; text: string; attachments: Attached[]; at: number; rpcId?: string }
   | { type: 'notice' | 'assistant' | 'thought'; id: string; text: string; at: number; source?: 'retry'; rpcId?: string }
   | { type: 'step'; step: Step; turn?: number; endedAt?: number }
@@ -68,6 +73,12 @@ export function headline(row: Extract<Row, { kind: 'process' }>, turnRunning: bo
     : ['edit', 'delete', 'move'].includes(current.kind) ? 'edit' : current.kind === 'search' ? 'search'
     : current.kind === 'fetch' ? 'web' : current.kind === 'think' ? 'plan' : 'tools'
   return { label, toolCalls }
+}
+
+export function finishedTitle(row: Extract<Row, { kind: 'process' }>, t: Strings = S): string {
+  if (row.startedAt === undefined || row.endedAt === undefined || row.unsuccessful) return doneTitle(row.steps, t)
+  const elapsed = t.elapsed(row.endedAt - row.startedAt)
+  return row.steps.length ? `${doneTitle(row.steps, t)} · ${elapsed}` : t.thoughtFor(elapsed)
 }
 
 export type Activity = 'thinking' | 'read' | 'readImage' | 'write' | 'search' | 'edit' | 'commands' | 'code' | 'webSearch' | 'webFetch' | 'subagents' | 'plan' | 'questions' | 'tools'
@@ -128,6 +139,7 @@ function callDetail(name: string, args: unknown): string {
 }
 
 export class Fold {
+  constructor(private readonly sample = false) {}
   title = ''
   running = false
   /** The step the running turn is on: what DSH sends in step 1 started the turn. */
@@ -146,12 +158,15 @@ export class Fold {
   /** Messages waiting for the agent (the session's inbox projection). */
   inbox: Inbox = inboxOf(undefined)
   private nodes: Node[] = []
+  private turn: TurnMarker | undefined
   private attempt: Attempt | undefined
   /** What each tool call of this chat is on, from its arguments. */
   private details = new Map<string, string>()
   private revision = 0
-  /** A settled message keeps the key its streamed row had, so the list updates that cell instead of swapping it. */
   private keys = new Map<string, string>()
+  private thoughtKeys = new Map<string, string>()
+  /** Keep the reasoning cell in the list between stream end and its durable message. */
+  private pendingThought: Attempt | undefined
 
   apply(frame: unknown): void {
     const f = obj(frame); if (!f) return
@@ -164,7 +179,8 @@ export class Fold {
   }
 
   private snapshot(f: Record<string, any>): void {
-    this.nodes = []; this.attempt = undefined; this.running = false; this.step = 0; this.starter = undefined; this.details.clear()
+    this.nodes = []; this.turn = undefined; this.attempt = undefined; this.running = false; this.step = 0; this.starter = undefined; this.details.clear()
+    this.pendingThought = undefined; this.thoughtKeys.clear()
     const values = obj(obj(f.projections)?.values)
     const title = values?.title ?? obj(f.header)?.title
     const ms = obj(values?.modelSelection)
@@ -195,13 +211,32 @@ export class Fold {
     if (!e || typeof e.type !== 'string' || typeof e.seq !== 'number') return
     const data = obj(e.data), at = typeof e.time === 'number' ? e.time : 0
     switch (e.type) {
-      case 'turn/start': this.running = true; this.step = 0; this.starter = undefined; this.todosTouched = false; return
+      case 'turn/start':
+        this.turn = { type: 'turn', seq: e.seq, startedAt: e.time }; this.nodes.push({ seq: e.seq, items: [this.turn] })
+        this.running = true; this.step = 0; this.starter = undefined; this.todosTouched = false; return
       case 'step/start': if (typeof data?.step === 'number') this.step = data.step; return
       case 'turn/end': {
-        this.running = false; this.attempt = undefined; this.settle(() => true, 'failed', at); if (!this.todosTouched) this.todosLeft = true
+        this.running = false; this.attempt = undefined; this.pendingThought = undefined; this.settle(() => true, 'failed', at); if (!this.todosTouched) this.todosLeft = true
         const failure = failureOf(obj(data?.reason))
-        if (failure) this.nodes.push({ seq: e.seq, items: [{ type: 'failure', id: `failure:${e.seq}`, ...failure, ...(this.starter ? { promptId: this.starter } : {}), at }] })
+        if (this.turn) {
+          this.turn.endedAt = e.time
+          if (['error', 'interrupted', 'aborted'].includes(data?.reason?.kind)) this.turn.unsuccessful = true
+          this.turn = undefined
+        }
+        const items: Item[] = []
+        if (failure) items.push({ type: 'failure', id: `failure:${e.seq}`, ...failure, ...(this.starter ? { promptId: this.starter } : {}), at })
+        items.push({ type: 'end', turn: data?.turn }); this.nodes.push({ seq: e.seq, items })
         this.starter = undefined
+        return
+      }
+      case 'deliverables/presented': {
+        if (!data || typeof data.turn !== 'number' || !Number.isSafeInteger(data.turn) || data.turn < 1 || typeof data.callId !== 'string' || data.callId.length === 0 || !Array.isArray(data.files)) return
+        const files = data.files.flatMap((value: unknown, index): PresentedFile[] => {
+          const file = obj(value)
+          if (typeof file?.path !== 'string' || !file.path.trim() || (file.description !== undefined && typeof file.description !== 'string')) return []
+          return [{ seq: e.seq, index, path: file.path, description: file.description }]
+        })
+        if (files.length) this.nodes.push({ seq: e.seq, items: [{ type: 'delivery', turn: data.turn, at, files }] })
         return
       }
       case 'todo/write': this.list = todosOf(data?.todos); this.todosLeft = false; this.todosTouched = true; return
@@ -229,10 +264,19 @@ export class Fold {
     if (e.type === 'tool/result') {
       const m = obj(data?.message); if (typeof m?.toolCallId === 'string') this.settle((s) => s.callId === m.toolCallId, m.isError === true ? 'failed' : 'completed', at)
     }
-    if ((e.type === 'assistant/message' || e.type === 'assistant/attempt') && this.attempt && this.attempt.turn === data?.turn && this.attempt.step === data?.step) {
+    if (e.type === 'assistant/message' || e.type === 'assistant/attempt') {
       const id = obj(data?.message)?.id
-      if (typeof id === 'string' && this.attempt.blocks.size) this.keys.set(id, `live:${this.attempt.id}`)
-      this.attempt = undefined
+      const active = this.attempt
+      if (active && active.turn === data?.turn && active.step === data?.step) {
+        if (typeof id === 'string' && active.blocks.size) this.keys.set(id, `live:${active.id}`)
+        if (active.thinking.size) this.pendingThought = active
+        this.attempt = undefined
+      }
+      const thought = this.pendingThought
+      if (thought && thought.turn === data?.turn && thought.step === data?.step) {
+        if (typeof id === 'string') this.thoughtKeys.set(`thought:${id}`, `thought:live:${thought.id}`)
+        this.pendingThought = undefined
+      }
     }
     if (!SURFACE.has(e.type)) return
     this.surface(e.seq, e.surfaceOp, this.items(e.type, data, at))
@@ -296,7 +340,10 @@ export class Fold {
     if (f.type === 'start') { this.attempt = { id: f.attemptId, turn: f.turn, step: f.step, blocks: new Map(), thinking: new Map(), tools: new Map(), at: Date.now() }; this.running = true; return }
     if (!this.attempt || this.attempt.id !== f.attemptId) return
     if (f.type === 'chunk') { if (this.attempt.blocks.size === 0 && typeof f.time === 'number') this.attempt.at = f.time; this.chunk(obj(f.chunk)) }
-    if (f.type === 'end') this.attempt = undefined
+    if (f.type === 'end') {
+      if (this.attempt.thinking.size) this.pendingThought = this.attempt
+      this.attempt = undefined
+    }
   }
 
   private chunk(c: Record<string, any> | undefined): void {
@@ -332,14 +379,50 @@ export class Fold {
   rows(): Row[] {
     const out: Row[] = []
     let group: Extract<Row, { kind: 'process' }> | undefined
-    const groupFor = (id: string, at: number) => { if (!group) { group = { kind: 'process', id: `process:${id}`, steps: [], entries: [], at }; out.push(group) } return group }
-    for (const n of this.nodes) for (const it of n.items) {
-      if (it.type === 'step') { const g = groupFor(it.step.callId, it.step.at); g.steps.push(it.step); g.entries.push({ kind: 'step', id: `step:${it.step.callId}`, step: it.step }) }
-      else if (it.type === 'thought') groupFor(it.id, it.at).entries.push({ kind: 'think', id: it.id, text: it.text })
-      else if (it.type === 'command') { group = undefined; out.push({ kind: 'command', id: it.id, line: it.line, state: it.state, text: it.text, at: it.at }) }
-      else if (it.type === 'failure') { group = undefined; const { type, ...row } = it; out.push({ kind: type, ...row }) }
-      else { group = undefined; out.push(it.type === 'assistant' ? { kind: 'assistant', id: this.keys.get(it.id) ?? it.id, text: it.text, at: it.at, streaming: false } : it.type === 'user' ? { kind: 'user', id: it.id, text: it.text, attachments: it.attachments, at: it.at, ...(it.rpcId ? { rpcId: it.rpcId } : {}) } : { kind: it.type, id: it.id, text: it.text, at: it.at, ...(it.source === 'retry' ? { source: 'retry' as const, ...(it.rpcId ? { rpcId: it.rpcId } : {}) } : {}) }) }
+    let marker: TurnMarker | undefined, groups = 0
+    let delivery: Extract<Item, { type: 'delivery' }> | undefined
+    const files = new Map<string, PresentedFile>()
+    const speech: Extract<Row, { kind: 'assistant' }>[] = []
+    const flush = () => { out.push(...speech); speech.length = 0; group = undefined }
+    const finishFiles = () => {
+      if (!delivery) return
+      flush(); out.push({ kind: 'presented', id: `presented:t${marker?.seq ?? delivery.files[0]!.seq}`, at: delivery.at, turn: delivery.turn, files: [...files.values()] })
+      delivery = undefined; files.clear()
     }
+    const groupFor = (id: string, at: number) => {
+      if (!group) {
+        const key = marker ? `t${marker.seq}${groups ? `.${groups}` : ''}` : id
+        group = { kind: 'process', id: `process:${key}`, steps: [], entries: [], at,
+          startedAt: marker?.startedAt, endedAt: marker?.endedAt, unsuccessful: marker?.unsuccessful }
+        out.push(group); groups++
+      }
+      for (const { id, text } of speech) group.entries.push({ kind: 'say', id, text })
+      speech.length = 0
+      return group
+    }
+    for (const n of this.nodes) for (const it of n.items) {
+      if (it.type === 'turn') { if (this.sample && !marker) finishFiles(); delivery = undefined; files.clear(); flush(); marker = it; groups = 0 }
+      else if (it.type === 'delivery') { delivery ??= it; for (const file of it.files) files.set(file.path, file) }
+      else if (it.type === 'end') { if (it.turn === undefined || it.turn === delivery?.turn) finishFiles() }
+      else if (it.type === 'step') { const g = groupFor(it.step.callId, it.step.at); g.steps.push(it.step); g.entries.push({ kind: 'step', id: `step:${it.step.callId}`, step: it.step }) }
+      else if (it.type === 'thought') {
+        const id = this.thoughtKeys.get(it.id) ?? it.id
+        groupFor(id, it.at).entries.push({ kind: 'think', id, text: it.text })
+      }
+      else if (it.type === 'assistant') speech.push({ kind: 'assistant', id: this.keys.get(it.id) ?? it.id, text: it.text, at: it.at, streaming: false })
+      else if (it.type === 'command') { flush(); out.push({ kind: 'command', id: it.id, line: it.line, state: it.state, text: it.text, at: it.at }) }
+      else if (it.type === 'failure') { flush(); const { type, ...row } = it; out.push({ kind: type, ...row }) }
+      else { if (this.sample && it.type === 'user' && !marker) finishFiles(); flush(); out.push(it.type === 'user' ? { kind: 'user', id: it.id, text: it.text, attachments: it.attachments, at: it.at, ...(it.rpcId ? { rpcId: it.rpcId } : {}) } : { kind: it.type, id: it.id, text: it.text, at: it.at, ...(it.source === 'retry' ? { source: 'retry' as const, ...(it.rpcId ? { rpcId: it.rpcId } : {}) } : {}) }) }
+    }
+    const thought = this.attempt ?? this.pendingThought
+    if (thought?.thinking.size) {
+      const text = [...thought.thinking].sort((a, b) => a[0] - b[0]).map(([, t]) => t).join('\n\n')
+      const id = `thought:live:${thought.id}`
+      if (text) groupFor(id, thought.at).entries.push({ kind: 'think', id, text })
+    }
+    flush()
+    // Sample histories without turn markers close on their final durable answer, never on a tool call.
+    if (this.sample && !marker && !this.running && out.at(-1)?.kind === 'assistant') finishFiles()
     const live = this.attempt ? [...this.attempt.blocks.entries()].sort((x, y) => x[0] - y[0]).map(([, t]) => t).join('') : ''
     if (this.attempt && live) out.push({ kind: 'assistant', id: `live:${this.attempt.id}`, text: live, at: this.attempt.at, streaming: true })
     return out
@@ -357,7 +440,7 @@ export function turnEnds(rows: readonly Row[], running: boolean): Set<string> {
   const out = new Set<string>()
   rows.forEach((r, i) => {
     if (r.kind !== 'assistant' || (r as { streaming?: boolean }).streaming) return
-    if (i === rows.length - 1 ? !running : rows[i + 1]!.kind === 'user') out.add(r.id)
+    if (i === rows.length - 1 ? !running : ['user', 'presented'].includes(rows[i + 1]!.kind)) out.add(r.id)
   })
   return out
 }

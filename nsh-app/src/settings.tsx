@@ -139,7 +139,7 @@ export function SettingsPage(props: { onDiagnostics: () => void; onComputer?: ()
           <View role="button" testID="settings-unlink" onPress={() => void confirmUnlink()} class="mt-3 rounded-[14px] bg-card border border-border px-[14px] py-[11px] items-center active:bg-secondary">
             <Text class="text-destructive text-[15px] font-medium">{S.unlink}</Text>
           </View>
-          <Text class="px-2 pt-[6px] text-muted-foreground text-[13px] leading-[18px]">{S.unlinkHint}</Text>
+          <View class="px-2 pt-[6px]"><Text class="text-muted-foreground text-[13px] leading-[18px]">{S.unlinkHint}</Text></View>
         </>
       }>
         <View role="button" testID="try-exit" onPress={() => unlink()} class="mt-3 rounded-[14px] bg-card border border-border px-[14px] py-[11px] items-center active:bg-secondary">
