@@ -8,8 +8,8 @@ import { test } from 'node:test';
 const root = join(import.meta.dirname, '..', '..');
 const { build } = createRequire(join(root, 'host', 'package.json'))('esbuild');
 
-async function load() {
-  const react = 'export default { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }), useState: (v) => [v, () => {}], useCallback: (f) => f, useEffect: () => {} }';
+async function load(initialState: unknown[] = []) {
+  const react = `const state = ${JSON.stringify(initialState)}; export default { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }), useState: (v) => [state.length ? state.shift() : v, () => {}], useCallback: (f) => f, useEffect: () => {} }`;
   const out = await build({ entryPoints: [join(root, 'client', 'index.js')], bundle: true, write: false, format: 'esm', platform: 'neutral',
     plugins: [{ name: 'react', setup(b) { b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'stub' })); b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: react })); } }] });
   return import(`data:text/javascript,${encodeURIComponent(out.outputFiles[0].text)}`);
@@ -56,6 +56,31 @@ test('active phones come first, newest first; revoked phones are folded apart', 
   const { active, revoked } = sortDevices([device('old-revoked', 1, 5), device('old', 2, null), device('new-revoked', 3, 9), device('new', 4, null)]);
   assert.deepEqual(active.map((d: { deviceId: string }) => d.deviceId), ['new', 'old']);
   assert.deepEqual(revoked.map((d: { deviceId: string }) => d.deviceId), ['new-revoked', 'old-revoked']);
+});
+
+test('the switch enables changes only within the existing read scope', async t => {
+  const phone = (deviceId: string, readWorkspaceIds: string[], executeWorkspaceIds: string[], revokedAt: number | null = null) =>
+    ({ deviceId, revokedAt, createdAt: 0, grants: { readWorkspaceIds, executeWorkspaceIds } });
+  const { apply } = await load([{}, [phone('full', ['*'], ['*']), phone('partial', ['*'], ['a', 'b']),
+    phone('read-only', ['*'], []), phone('restricted', ['a'], ['a']), phone('revoked', ['*'], ['*'], 1)]]);
+  let page: () => any = () => assert.fail('settings page not registered');
+  apply({ effect: (f: () => unknown) => f(), slots: { inject: (_name: string, f: () => unknown) => f(),
+    register: (entry: { name: string }, component: () => any) => { if (entry.name === 'settings.section') page = component; } } });
+  const nodes = function* (node: any): Generator<any> { if (node?.props) { yield node; for (const child of node.children) yield* nodes(child); } };
+  const rows = [...nodes(page())].filter(node => node.props.device);
+  const switches = rows.map(row => [...nodes(row.type(row.props))].find(node => node.props.role === 'switch')?.props.checked);
+  assert.deepEqual(switches, [true, false, false, true, undefined]);
+  const warnings: string[] = [];
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { confirm(message: string) { warnings.push(message); return false; } } });
+  t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+  for (const index of [2, 3]) await rows[index].props.onGrant(rows[index].props.device, true);
+  assert.doesNotMatch(warnings[0]!, /see every project/);
+  assert.doesNotMatch(warnings[1]!, /every project|Dodo/);
+  const rowText = (id: string) => { const row = rows.find(node => node.props.device.deviceId === id); return text(row.type(row.props)); };
+  assert.match(rowText('partial'), /Can change 2 projects; Dodo needs every project\./);
+  assert.doesNotMatch(rowText('partial'), /read only/i);
+  assert.match(rowText('read-only'), /Read only: this phone can see chats/);
+  assert.doesNotMatch(rowText('full'), /Dodo/);
 });
 
 // Seen in review (2026-11-21): the card said "Turned on dsh-experimental-voice-input-bundle", "Changed settings: model

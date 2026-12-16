@@ -1,5 +1,7 @@
 // The Plugins page's words (src/plugins.tsx) in the app's eight languages; any other language reads English.
 const EN = {
+  allTitle: 'Update these plugins ({n})?',
+  updates: 'Updates available: {n}', all: 'Update all', allBody: 'DSH replaces one plugin at a time. If installation fails, DSH tries to restore the previous version.', auto: 'Update these plugins automatically', autoBody: 'After an update takes effect on this computer without restarting DSH, plugins update automatically when no tasks are running.',
   title: 'Plugins',
   row: 'Plugins on your computer',
   hint: 'Turn plugins on or off in DSH Desktop on your computer; a change applies there right away.',
@@ -22,6 +24,8 @@ const EN = {
 }
 type Words = typeof EN
 const ZH: Words = {
+  allTitle: '更新这 {n} 个插件？',
+  updates: '可用更新：{n}', all: '全部更新', allBody: 'DSH 会逐个替换插件。安装失败时，DSH 会尝试恢复之前的版本。', auto: '自动更新插件', autoBody: '在这台电脑上更新一次插件，无需重启 DSH 即可生效后，插件就会在没有任务运行时自动更新。',
   title: '插件', row: '电脑上的插件',
   hint: '在这里开关电脑上 DSH Desktop 的插件，更改会立即在电脑上生效。',
   extensions: '扩展', more: '更多插件',
@@ -36,6 +40,8 @@ const ZH: Words = {
   reasons: { incompatible: '这个插件与电脑上的 DSH Desktop 版本不兼容。请更新 DSH Desktop 后重试。', platform: '这个插件不支持电脑的操作系统。', required: 'DSH Desktop 管理插件时需要它，所以它不能关闭。', inUse: '电脑上还有其他设置在使用这个插件。请先在 DSH Desktop 里停用它们。', running: '这个插件还在运行。请在电脑上重启 DSH Desktop 后重试。', gone: '电脑上的 DSH Desktop 已不再列出这个插件。请重新打开本页刷新。', offline: '手机连不上电脑。请确认电脑没有休眠、DSH Desktop 已打开，然后重试。' },
 }
 const ZH_HANT: Words = {
+  allTitle: '更新這 {n} 個外掛？',
+  updates: '可用更新：{n}', all: '全部更新', allBody: 'DSH 會逐一替換外掛。若安裝失敗，DSH 會嘗試還原先前的版本。', auto: '自動更新外掛', autoBody: '在這台電腦上更新一次外掛，若不必重新啟動 DSH 就能生效，之後便會在沒有工作執行時自動更新。',
   title: '外掛', row: '電腦上的外掛',
   hint: '在這裡開關電腦上 DSH Desktop 的外掛，變更會立即在電腦上生效。',
   extensions: '擴充功能', more: '更多外掛',
@@ -50,6 +56,8 @@ const ZH_HANT: Words = {
   reasons: { incompatible: '這個外掛與電腦上的 DSH Desktop 版本不相容。請更新 DSH Desktop 後再試一次。', platform: '這個外掛不支援電腦的作業系統。', required: 'DSH Desktop 管理外掛時需要它，所以它不能關閉。', inUse: '電腦上還有其他設定在使用這個外掛。請先在 DSH Desktop 裡停用它們。', running: '這個外掛仍在執行。請在電腦上重新啟動 DSH Desktop 後再試一次。', gone: '電腦上的 DSH Desktop 已不再列出這個外掛。請重新打開本頁重新整理。', offline: '手機連不上電腦。請確認電腦沒有休眠、DSH Desktop 已打開，然後再試一次。' },
 }
 const ES: Words = {
+  allTitle: '¿Actualizar estos complementos ({n})?',
+  updates: 'Actualizaciones disponibles: {n}', all: 'Actualizar todos', allBody: 'DSH reemplaza los complementos uno por uno. Si falla una instalación, intenta restaurar la versión anterior.', auto: 'Actualizar complementos automáticamente', autoBody: 'Cuando una actualización surta efecto en este ordenador sin reiniciar DSH, los complementos se actualizarán automáticamente cuando no haya tareas en curso.',
   title: 'Complementos', row: 'Complementos del ordenador',
   hint: 'Activa o desactiva los complementos de DSH Desktop en tu ordenador; el cambio se aplica allí al momento.',
   extensions: 'Extensiones', more: 'Más complementos',
@@ -64,6 +72,8 @@ const ES: Words = {
   reasons: { incompatible: 'Este complemento no funciona con la versión de DSH Desktop de tu ordenador. Actualiza DSH Desktop y vuelve a intentarlo.', platform: 'Este complemento no funciona en el sistema operativo de tu ordenador.', required: 'DSH Desktop necesita este complemento para gestionar complementos, así que sigue activado.', inUse: 'Otros ajustes de tu ordenador todavía usan este complemento. Desactívalos primero en DSH Desktop.', running: 'Este complemento sigue en marcha. Reinicia DSH Desktop en tu ordenador y vuelve a intentarlo.', gone: 'DSH Desktop en tu ordenador ya no muestra este complemento. Vuelve a abrir esta página para actualizarla.', offline: 'El teléfono no pudo llegar a tu ordenador. Comprueba que está activo y que DSH Desktop está abierto, y vuelve a intentarlo.' },
 }
 const FR: Words = {
+  allTitle: 'Mettre à jour ces modules ({n}) ?',
+  updates: 'Mises à jour disponibles : {n}', all: 'Tout mettre à jour', allBody: 'DSH remplace les extensions une par une. Si une installation échoue, il tente de restaurer la version précédente.', auto: 'Mettre les extensions à jour automatiquement', autoBody: 'Dès qu’une mise à jour prend effet sur cet ordinateur sans redémarrer DSH, les extensions se mettent à jour automatiquement en l’absence de tâches en cours.',
   title: 'Modules', row: 'Modules de l’ordinateur',
   hint: 'Activez ou désactivez les modules de DSH Desktop sur votre ordinateur\u00a0; la modification s’y applique aussitôt.',
   extensions: 'Extensions', more: 'Autres modules',
@@ -78,6 +88,8 @@ const FR: Words = {
   reasons: { incompatible: 'Ce module ne fonctionne pas avec la version de DSH Desktop de votre ordinateur. Mettez DSH Desktop à jour, puis réessayez.', platform: 'Ce module ne fonctionne pas sur le système d’exploitation de votre ordinateur.', required: 'DSH Desktop a besoin de ce module pour gérer les modules\u00a0; il reste activé.', inUse: 'D’autres réglages de votre ordinateur utilisent encore ce module. Désactivez-les d’abord dans DSH Desktop.', running: 'Ce module est encore en marche. Redémarrez DSH Desktop sur votre ordinateur, puis réessayez.', gone: 'DSH Desktop sur votre ordinateur n’affiche plus ce module. Rouvrez cette page pour l’actualiser.', offline: 'Le téléphone n’a pas pu joindre votre ordinateur. Vérifiez qu’il est allumé et que DSH Desktop est ouvert, puis réessayez.' },
 }
 const KO: Words = {
+  allTitle: '플러그인 {n}개를 업데이트할까요?',
+  updates: '사용 가능한 업데이트: {n}개', all: '모두 업데이트', allBody: 'DSH가 플러그인을 하나씩 교체합니다. 설치에 실패하면 이전 버전으로 복원을 시도합니다.', auto: '플러그인 자동 업데이트', autoBody: '이 컴퓨터에서 DSH를 다시 시작하지 않고 업데이트가 적용되면, 이후에는 실행 중인 작업이 없을 때 플러그인이 자동으로 업데이트됩니다.',
   title: '플러그인', row: '컴퓨터의 플러그인',
   hint: '컴퓨터의 DSH Desktop 플러그인을 여기서 켜고 끕니다. 바꾸면 컴퓨터에 바로 적용됩니다.',
   extensions: '확장 기능', more: '기타 플러그인',
@@ -92,6 +104,8 @@ const KO: Words = {
   reasons: { incompatible: '이 플러그인은 컴퓨터의 DSH Desktop 버전과 호환되지 않습니다. DSH Desktop을 업데이트한 뒤 다시 시도하세요.', platform: '이 플러그인은 컴퓨터의 운영 체제에서 실행되지 않습니다.', required: 'DSH Desktop이 플러그인을 관리하는 데 필요하므로 끌 수 없습니다.', inUse: '컴퓨터의 다른 설정이 아직 이 플러그인을 사용합니다. 먼저 DSH Desktop에서 해당 설정을 끄세요.', running: '이 플러그인이 아직 실행 중입니다. 컴퓨터에서 DSH Desktop을 다시 시작한 뒤 다시 시도하세요.', gone: '컴퓨터의 DSH Desktop에 이 플러그인이 더 이상 없습니다. 이 페이지를 다시 열어 새로 고치세요.', offline: '휴대폰이 컴퓨터에 연결하지 못했습니다. 컴퓨터가 깨어 있고 DSH Desktop이 열려 있는지 확인한 뒤 다시 시도하세요.' },
 }
 const JA: Words = {
+  allTitle: '{n} 件のプラグインを更新しますか？',
+  updates: '利用可能な更新：{n}件', all: 'すべて更新', allBody: 'DSH はプラグインを一つずつ置き換えます。インストールに失敗した場合は以前のバージョンへの復元を試みます。', auto: 'プラグインを自動更新', autoBody: 'このコンピュータで DSH を再起動せずに更新が反映されると、以降はタスクの実行中でないときにプラグインが自動更新されます。',
   title: 'プラグイン', row: 'コンピュータのプラグイン',
   hint: 'コンピュータの DSH Desktop のプラグインをここでオン・オフでき、変更はすぐにコンピュータに反映されます。',
   extensions: '拡張機能', more: 'その他のプラグイン',
@@ -106,6 +120,8 @@ const JA: Words = {
   reasons: { incompatible: 'このプラグインはコンピュータの DSH Desktop のバージョンでは動きません。DSH Desktop を更新してから、もう一度試してください。', platform: 'このプラグインはコンピュータの OS では動きません。', required: 'DSH Desktop がプラグインの管理に使うため、オフにできません。', inUse: 'コンピュータの他の設定がまだこのプラグインを使っています。先に DSH Desktop でそれらをオフにしてください。', running: 'このプラグインはまだ動いています。コンピュータで DSH Desktop を再起動してから、もう一度試してください。', gone: 'コンピュータの DSH Desktop にこのプラグインはもうありません。このページを開き直して更新してください。', offline: 'スマートフォンからコンピュータにつながりませんでした。スリープしておらず DSH Desktop が開いていることを確かめて、もう一度試してください。' },
 }
 const RU: Words = {
+  allTitle: 'Обновить эти плагины ({n})?',
+  updates: 'Доступно обновлений: {n}', all: 'Обновить все', allBody: 'DSH заменит плагины по очереди. Если установка не удастся, DSH попытается восстановить предыдущую версию.', auto: 'Обновлять плагины автоматически', autoBody: 'Когда обновление на этом компьютере вступит в силу без перезапуска DSH, плагины будут обновляться автоматически, пока нет активных задач.',
   title: 'Плагины', row: 'Плагины компьютера',
   hint: 'Включайте и выключайте плагины DSH Desktop на компьютере — изменение сразу применяется там.',
   extensions: 'Расширения', more: 'Другие плагины',

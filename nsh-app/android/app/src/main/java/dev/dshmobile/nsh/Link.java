@@ -12,6 +12,7 @@
 package dev.dshmobile.nsh;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
 import com.google.mlkit.vision.barcode.common.Barcode;
@@ -37,7 +38,7 @@ import org.json.JSONObject;
 final class Link {
     private final Activity activity;
     private final Vault vault;
-    private final ExecutorService work = Executors.newSingleThreadExecutor();
+    private static final ExecutorService work = Executors.newSingleThreadExecutor();
     private final SharedPreferences prefs;
     private NshView view;
     // One tunnel per process: an activity recreated in the same process (back, then reopen) must reuse it, since a
@@ -51,9 +52,11 @@ final class Link {
     Link(Activity activity) {
         this.activity = activity;
         this.vault = new Vault(activity.getApplicationContext());
-        this.prefs = activity.getApplicationContext().getSharedPreferences("dsh-link", Activity.MODE_PRIVATE);
+        this.prefs = preferences(activity.getApplicationContext());
         Connectmobile.setTailcatOnly(prefs.getBoolean("tailcatOnly", false));
     }
+
+    private static SharedPreferences preferences(Context ctx) { return ctx.getSharedPreferences("dsh-link", Context.MODE_PRIVATE); }
 
     void attach(NshView view) {
         this.view = view;
@@ -120,19 +123,35 @@ final class Link {
     static final class Endpoint { final String origin, token; Endpoint(String origin, String token) { this.origin = origin; this.token = token; } }
 
     Endpoint endpoint() throws Exception {
-        Map<String, Object> s = state();
+        return endpoint(state());
+    }
+
+    static Endpoint endpoint(Context appContext) throws IOException {
+        // Serialize the job's saved-link read and connect with pairing, forgetting and route changes.
+        try {
+            return work.submit(() -> {
+                Connectmobile.setTailcatOnly(preferences(appContext).getBoolean("tailcatOnly", false));
+                return endpoint(state(new Vault(appContext)));
+            }).get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt(); throw new IOException(e);
+        } catch (java.util.concurrent.ExecutionException e) { throw new IOException(e.getCause().getMessage(), e.getCause()); }
+    }
+
+    private static Endpoint endpoint(Map<String, Object> s) throws IOException {
         if (!Boolean.TRUE.equals(s.get("paired"))) throw new IOException("link/not-linked");
         return new Endpoint((String) s.get("origin"), (String) s.get("token"));
     }
 
     /** The paired computer's origin through the bridge, starting the tunnel if needed. */
-    private Map<String, Object> state() throws Exception {
+    private Map<String, Object> state() throws Exception { return state(vault); }
+    private static Map<String, Object> state(Vault vault) throws Exception {
         String saved = vault.read();
         Map<String, Object> out = new HashMap<>();
         JSONObject link = saved == null ? null : new JSONObject(saved);
         if (link == null || !link.has("token")) { out.put("paired", false); return out; }
         Invite.Invitation inv = Invite.invitation(link.getString("invitation"));
-        int port = connect(inv, link.getString("clientKey"), link.optString("tailpocket", null), this::saveSynced);
+        int port = connect(inv, link.getString("clientKey"), link.optString("tailpocket", null), (handle, synced) -> saveSynced(vault, handle, synced));
         out.put("paired", true);
         out.put("origin", "http://127.0.0.1:" + port + "/dsh");
         out.put("token", link.getString("token"));
@@ -185,7 +204,8 @@ final class Link {
             Connectmobile.stop(candidate.handle());
             throw e;
         }
-        activate(candidate, this::saveSynced);
+        activate(candidate, (handle, synced) -> saveSynced(vault, handle, synced));
+        Update.get(activity).recovery.paired();
         return state();
     }
 
@@ -214,7 +234,7 @@ final class Link {
     }
 
     /** Keeps the Link Sync returned, with the routes the computer added, for when Tailcat cannot be reached. */
-    private void saveSynced(long handle, String synced) {
+    private static void saveSynced(Vault vault, long handle, String synced) {
         work.execute(() -> {
             try {
                 if (handle != tunnel) return;

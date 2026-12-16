@@ -26,7 +26,7 @@ const setIntervalAsWritten = globalThis.setInterval;
 };
 const dir = mkdtempSync(join(tmpdir(), 'dsh-notifications-memory-'));
 const state = new HostState(join(dir, 'state.sqlite'));
-const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic phone');
+const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic phone', () => {});
 let emit: (id: string, event: { seq: number; type: string; time: number }) => void = () => {}, seq = 0;
 const feed = new NotificationFeed(state, {
   subscribe(fn: typeof emit) { emit = fn; return () => {}; },
@@ -34,7 +34,7 @@ const feed = new NotificationFeed(state, {
   async list() { return [{ id: 'chat', workspaceId: 'alpha', running: true }]; },
 }, 50, 50);
 await feed.start();
-feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] });
+feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {});
 await feed.idle();
 const stream = new AbortController().signal;
 let cursor = (await feed.page(device.deviceId)).nextCursor;

@@ -54,7 +54,7 @@ test('the plugin provides `progress`: the jobs by project, the setting, and a ch
   assert.deepEqual(service.settings(), { judge: false, language: 'en' });
   const view = await service.list(AbortSignal.timeout(5000));
   assert.deepEqual(view.projects.map(p => [p.title, p.workspaceId, p.jobs.map(j => [j.title, j.status, j.result?.text])]), [['acme-api', 'ws-api', [['Saved cards endpoint', 'done', 'POST /cards is in.']]]]);
-  assert.deepEqual(await service.configure({ judge: true, language: 'zh-Hans' }), { judge: true, language: 'zh-Hans' });
+  assert.deepEqual(await service.configure({ judge: true, language: 'zh-Hans' }, () => {}), { judge: true, language: 'zh-Hans' });
   assert.equal(Object.keys(service).sort().join(','), 'configure,list,settings', 'only what a reader needs; no event feed, no close');
 });
 
@@ -77,7 +77,7 @@ test('the folder is <DSH home>/dsh-anywhere/progress when DSH says where its hom
   const home = directory(t), ctx = fakeContext({ profileContext: { home } });
   const dispose = await progressPlugin.apply(ctx as any, { dir: join(home, 'ignored') });
   t.after(() => dispose());
-  await (ctx.provided.get('progress') as ProgressService).configure({ judge: true });
+  await (ctx.provided.get('progress') as ProgressService).configure({ judge: true }, () => {});
   const { existsSync } = await import('node:fs');
   assert.equal(existsSync(join(home, 'dsh-anywhere', 'progress', 'jobs.json')), true);
   assert.equal(existsSync(join(home, 'ignored')), false);
@@ -88,7 +88,7 @@ test('a <DSH home>/dsh-mobile folder from an earlier release moves to dsh-anywhe
   // A real saved setting (judging on), as an earlier release wrote it, placed under the old folder name.
   const earlier = directory(t), first = fakeContext({ profileContext: { home: earlier } });
   const stop = await progressPlugin.apply(first as any, {});
-  await (first.provided.get('progress') as ProgressService).configure({ judge: true });
+  await (first.provided.get('progress') as ProgressService).configure({ judge: true }, () => {});
   await stop();
   const saved = readFileSync(join(earlier, 'dsh-anywhere', 'progress', 'jobs.json'), 'utf8');
   const home = directory(t), ctx = fakeContext({ profileContext: { home } });

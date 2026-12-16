@@ -151,15 +151,67 @@ test('trying now gives up a try still waiting and starts over, with short pauses
   dsh.close()
 })
 
-test('when connecting keeps failing, the phone is asked once to rebuild its link to the computer', async () => {
+// A link rebuilt once can die again before anything works (the app was away again): one rebuild per run of failures
+// left the phone on "Reconnecting" until the app was restarted.
+test('while connecting keeps failing, the phone is asked to rebuild its link again, but not before the pause between rebuilds has passed', async () => {
+  let rebuilt = 0, clock = 1_000
+  const sockets: FakeSocket[] = []
+  const dsh = new Dsh('http://h', 'k', { socket: (u) => { const s = new FakeSocket(u); sockets.push(s); return s }, connectMs: 60_000, retryMs: 5, rebuildMs: 500, now: () => clock, onStuck: () => { rebuilt++ } })
+  const fail = async () => { const n = sockets.length; sockets.at(-1)!.close(); await until(() => sockets.length > n) }
+  dsh.stream('session/follow', {}, () => {})
+  await fail(); expect(rebuilt).toBe(0)
+  await fail(); expect(rebuilt).toBe(1) // the second failure in a row
+  for (let i = 0; i < 6; i++) await fail() // the calls the rebuilding cut short, and tries on the new link
+  clock += 499; await fail()
+  expect(rebuilt).toBe(1)
+  clock += 1; await fail(); await fail() // the pause has passed and it still fails: rebuilt once more
+  expect(rebuilt).toBe(2)
+  for (let i = 0; i < 6; i++) await fail()
+  expect(rebuilt).toBe(2)
+  clock -= 10_000; await fail() // a phone clock set back must not hold the next rebuild off until it catches up
+  expect(rebuilt).toBe(3)
+  dsh.close()
+})
+
+test('unless set, the pause between rebuilds is two connection tries, and never under a minute', async () => {
+  for (const [connectMs, pause] of [[60_000, 120_000], [15, 60_000]] as const) {
+    let rebuilt = 0, clock = 5_000
+    const dsh = new Dsh('http://h', 'k', { fetch: (() => Promise.reject(new Error('down'))) as any, socket: (u) => new FakeSocket(u), connectMs, now: () => clock, onStuck: () => { rebuilt++ } })
+    const fail = () => dsh.rpc('session/list', {}).catch(() => {})
+    await fail(); await fail(); expect(rebuilt).toBe(1)
+    clock += pause - 1; await fail(); await fail()
+    expect(rebuilt).toBe(1)
+    clock += 1; await fail()
+    expect(rebuilt).toBe(2)
+  }
+})
+
+// Until the computer has described itself (a cold start, a new link) the app reads only that description, and a phone
+// that may only read chats never makes one of DSH's calls: a link dead from the start was never rebuilt.
+test('reads the companion answers itself count for the link as DSH\'s calls do: two unanswered in a row rebuild it, any answer starts the count again', async () => {
+  let rebuilt = 0, answer: 'none' | 401 = 'none'
+  const fetchImpl = () => answer === 'none' ? Promise.reject(new Error('down')) : Promise.resolve({ ok: false, status: 401, headers: { get: () => null } })
+  const dsh = new Dsh('http://h/dsh', 'k', { fetch: fetchImpl as any, socket: (u) => new FakeSocket(u), onStuck: () => { rebuilt++ } })
+  const read = () => dsh.computer().then(() => 'answered', (e) => (e as { code?: string }).code)
+  expect(await read()).toBe('network')
+  answer = 401; expect(await read()).toBe('unauthorized') // the computer answered: the link is alive
+  answer = 'none'; expect(await read()).toBe('network')
+  expect(rebuilt).toBe(0)
+  expect(await dsh.getV1('workspaces').then(() => 'answered', (e) => (e as { code?: string }).code)).toBe('network')
+  expect(rebuilt).toBe(1)
+})
+
+test('a link that worked again is rebuilt at its next two failures in a row, without waiting out the pause', async () => {
   let rebuilt = 0
   const sockets: FakeSocket[] = []
-  const dsh = new Dsh('http://h', 'k', { socket: (u) => { const s = new FakeSocket(u); sockets.push(s); return s }, connectMs: 15, retryMs: 5, onStuck: () => { rebuilt++ } })
+  const dsh = new Dsh('http://h', 'k', { socket: (u) => { const s = new FakeSocket(u); sockets.push(s); return s }, connectMs: 60_000, retryMs: 5, rebuildMs: 500, now: () => 1_000, onStuck: () => { rebuilt++ } })
+  const fail = async () => { const n = sockets.length; sockets.at(-1)!.close(); await until(() => sockets.length > n) }
   dsh.stream('session/follow', {}, () => {})
-  await until(() => rebuilt > 0)
-  await until(() => sockets.length >= 8) // it keeps trying after asking once
+  await fail(); await fail(); await fail(); await fail()
   expect(rebuilt).toBe(1)
-  sockets.at(-1)!.open()
+  sockets.at(-1)!.open() // the rebuilt link works
+  await fail(); expect(rebuilt).toBe(1) // one failure is not a dead link
+  await fail(); expect(rebuilt).toBe(2)
   dsh.close()
 })
 
@@ -227,7 +279,7 @@ test('the computer\'s own description comes from the companion beside DSH, with 
   const fetchImpl = async (url: any, init: any) => { calls.push({ url, init }); return { ok: true, status: 200, json: async () => ({ hostName: 'Studio', hostVersion: '0.7.13', upstreamVersion: '0.2.1-rc.3' }) } as any }
   const dsh = new Dsh('http://127.0.0.1:19446/dsh', 'k3y', { fetch: fetchImpl, socket: (u) => new FakeSocket(u) })
   // A companion before 0.8.1 names no release.
-  expect(await dsh.computer()).toEqual({ name: 'Studio', companionVersion: '0.7.13', release: '', dshVersion: '0.2.1-rc.3', progress: false })
+  expect(await dsh.computer()).toEqual({ name: 'Studio', companionVersion: '0.7.13', release: '', dshVersion: '0.2.1-rc.3', progress: false, dodo: false })
   expect(calls[0]!.url).toBe('http://127.0.0.1:19446/v1/capabilities')
   expect([calls[0]!.init.method ?? 'GET', calls[0]!.init.headers.authorization]).toEqual(['GET', 'Bearer k3y'])
 })

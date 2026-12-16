@@ -75,15 +75,25 @@ export function SectionIcon({ size = 16 }) {
     h('path', { d: 'M14 4.25a5 5 0 0 1 0 7' }));
 }
 
-function Device({ device, busy, onRevoke }) {
+function Device({ device, busy, onRevoke, onGrant }) {
   const name = device.deviceName || t('devices.phone');
-  return h('div', { style: row, 'data-device': device.revokedAt === null ? 'active' : 'revoked' },
+  const active = device.revokedAt === null;
+  const execute = device.grants?.executeWorkspaceIds ?? [];
+  const read = device.grants?.readWorkspaceIds ?? [];
+  const checked = read.length > 0 && read.every(id => execute.includes(id));
+  const hintId = `dsh-anywhere-grant-${device.deviceId}`;
+  return h('div', { style: row, 'data-device': active ? 'active' : 'revoked' },
     h('div', { style: { minWidth: 0 } },
-      h('div', { style: { fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...(device.revokedAt === null ? {} : label) } }, name),
-      h('div', { style: label }, device.revokedAt === null
+      h('div', { style: { fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...(active ? {} : label) } }, name),
+      h('div', { style: label }, active
         ? `${grantText(device.grants)} · ${t('devices.paired', { date: when(device.createdAt) })}`
-        : `${t('devices.paired', { date: when(device.createdAt) })} · ${t('devices.revokedAt', { date: when(device.revokedAt) })}`)),
-    device.revokedAt === null ? h('button', { type: 'button', style: danger, disabled: busy, onClick: () => onRevoke(device) }, t('devices.revoke')) : null);
+        : `${t('devices.paired', { date: when(device.createdAt) })} · ${t('devices.revokedAt', { date: when(device.revokedAt) })}`),
+      active ? h('div', { style: { marginTop: 6 } },
+        h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, minHeight: 24 } },
+          h('input', { type: 'checkbox', role: 'switch', checked, disabled: busy, 'aria-describedby': checked ? undefined : hintId,
+            style: { margin: 0 }, onChange: event => onGrant(device, event.target.checked) }), t('devices.allowChanges')),
+        checked ? null : h('div', { id: hintId, style: label }, execute.length === 0 ? t('devices.readOnlyHint') : t('devices.someChanges', { count: execute.length }))) : null),
+    active ? h('button', { type: 'button', style: danger, disabled: busy, onClick: () => onRevoke(device) }, t('devices.revoke')) : null);
 }
 
 /** A name DSH gives in several languages ({ en, zh, ... }, its locale files), in the active one. */
@@ -256,6 +266,17 @@ function Section({ embedded = false } = {}) {
     finally { setBusy(false); }
   };
 
+  const grant = async (device, allowChanges) => {
+    if (allowChanges) {
+      const key = device.grants?.readWorkspaceIds?.includes('*') ? 'devices.allowConfirm' : 'devices.allowScopedConfirm';
+      if (!window.confirm(t(key, { device: device.deviceName || t('devices.phone') }))) return;
+    }
+    setBusy(true); setProblem('');
+    try { await request('grant', { deviceId: device.deviceId, allowChanges }); }
+    catch (cause) { setProblem(cause?.status === 404 ? cause.message : t('devices.allowFailed')); }
+    finally { await refresh(); setBusy(false); }
+  };
+
   const { active, revoked } = sortDevices(devices);
   // On the plugin's own page DSH already shows the title above this.
   const header = h('div', null,
@@ -283,7 +304,7 @@ function Section({ embedded = false } = {}) {
         h('button', { type: 'button', style: button, disabled: busy, onClick: refresh }, t('devices.refresh'))),
       problem === '' ? null : h('div', { style: errorText, role: 'alert' }, problem),
       active.length === 0 ? h('div', { style: { ...label, paddingTop: 4 } }, t('devices.empty'))
-        : active.map(device => h(Device, { key: device.deviceId, device, busy, onRevoke: revoke })),
+        : active.map(device => h(Device, { key: device.deviceId, device, busy, onRevoke: revoke, onGrant: grant })),
       revoked.length === 0 ? null : h('details', { style: { marginTop: 8 } },
         h('summary', { style: { ...label, cursor: 'pointer', padding: '6px 0' } }, t('devices.revoked', { count: revoked.length })),
         revoked.map(device => h(Device, { key: device.deviceId, device, busy, onRevoke: revoke })))),

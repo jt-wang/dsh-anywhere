@@ -9,6 +9,7 @@
 // file are told apart (not-found, not-directory) where DSH says only "unreadable".
 import { mkdir, opendir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, posix, resolve, sep, win32 } from 'node:path';
+import type { Check } from './types.ts';
 
 export type FolderErrorCode = 'directory-picker/unreadable' | 'directory-picker/not-found' | 'directory-picker/not-directory'
   | 'directory-picker/outside-home' | 'directory-picker/exists' | 'directory-picker/create-failed';
@@ -26,7 +27,7 @@ export type FolderCheck =
 export interface Folders {
   list(path: string | undefined, signal: AbortSignal): Promise<FolderListing>;
   check(path: string): Promise<FolderCheck>;
-  create(parent: string, name: string): Promise<{ path: string }>;
+  create(parent: string, name: string, check: Check): Promise<{ path: string }>;
 }
 export interface FolderOptions {
   /** The owner's home folder: the default listing and the first place the phone may look. */
@@ -167,7 +168,7 @@ export function createFolders(options: FolderOptions): Folders {
       return { path: target, state: 'missing', parent, name: basename(target), parentExists };
     },
 
-    async create(parentPath, name) {
+    async create(parentPath, name, check) {
       const parent = qualified(parentPath, 'directory-picker/create-failed');
       if (!oneSegment(name)) throw new FolderError('directory-picker/create-failed', join(parent, name), `"${name}" is not a single path segment`);
       let real: string;
@@ -177,6 +178,7 @@ export function createFolders(options: FolderOptions): Folders {
       }
       await topOf(parent, real);
       const target = join(parent, name);
+      check();
       try { await mkdir(join(real, name)); return { path: target }; } catch (error) {
         if (codeOf(error) === 'EEXIST') throw new FolderError('directory-picker/exists', target, 'already exists');
         throw new FolderError('directory-picker/create-failed', target, messageOf(error));

@@ -9,7 +9,8 @@ export interface WorkspaceCopy { items: Workspace[]; archivedSessionIds: string[
 interface ChatCopy { at: number; rows: Row[]; draft: string }
 interface Saved {
   identity: string
-  list?: Copy<ChatSummary[]>
+  dodoEnabled?: boolean
+  list?: Copy<ChatSummary[]> & { readOnly?: boolean }
   workspaces?: Copy<WorkspaceCopy>
   chats: Record<string, ChatCopy>
 }
@@ -51,8 +52,12 @@ export class OfflineCache {
     return copy
   }
 
-  list(value: ChatSummary[]) { this.data.list = { at: Date.now(), value: value.slice(0, 500).map((c) => ({ ...c, running: false })) }; this.schedule() }
+  list(value: ChatSummary[], readOnly = false) { this.data.list = { at: Date.now(), readOnly, value: value.slice(0, 500).map(({ waitingForAnswer, ...c }) => ({ ...c, running: false })) }; this.schedule() }
   workspaces(value: WorkspaceCopy) { this.data.workspaces = { at: Date.now(), value }; this.schedule() }
+  setDodoEnabled(enabled: boolean) {
+    if (this.data.dodoEnabled === enabled) return
+    this.data.dodoEnabled = enabled; this.flush()
+  }
 
   history(id: string, rows: Row[]) {
     const copy = this.data.chats[id] ?? { at: 0, rows: [], draft: '' }

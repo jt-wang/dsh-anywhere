@@ -2,8 +2,13 @@
 // between them the turn process ("Running commands" while it works, "Completed, 3 tool calls" after), which
 // opens to the Think text and one row per tool call. Everything comes from DSH's own session/follow stream.
 import { BlankChat } from './blankchat.tsx'
+import { conversation, fromDodo, type Card, type NoteChange } from './dodo.ts'
+import { dodoWords } from './dodo-strings.ts'
+import { DodoEmpty, DodoIntro, plainReportLinks, Report, reportSession, SessionLink, WatchedAsks, type OpenSession } from './dodo.tsx'
+import { WorkingText } from './working.tsx'
 import { PresentedCard } from './presented.tsx'
-import { cleanup, computed, createMotion, effect, Image, untracked, keyboardFrame, LayoutAnimation, List, safeAreaInsets, signal, Text, View, type InputRef, type ListRef } from 'nsh'
+import type { UpdateOptions } from './companion-update.tsx'
+import { cleanup, computed, createMotion, effect, Image, untracked, keyboardFrame, LayoutAnimation, List, platform, reduceMotion, safeAreaInsets, signal, Text, View, type InputRef, type ListRef } from 'nsh'
 import { Input, TextView } from 'nsh/base'
 import { continuableCode, finishedTitle, Fold, headline, keepUnchanged, liveText, toolLabel, turnEnds, type Attached, type Entry, type LiveLine, type Row, type Step, type Todo } from './fold.ts'
 import { appActive, asks, connection, dsh, interfaceError, offlineCache, openInterface, pending, trying } from './state.ts'
@@ -38,13 +43,13 @@ import { Continuation, type ContinuationView as ContinuationState } from './cont
 import { ContinuationView } from './continuation-view.tsx'
 import { C } from './continuation-strings.ts'
 import { conversationInset } from './layout.ts'
-import { WorkingText } from './working.tsx'
 import { composerState } from './chat-state.ts'
+import { dodoIntroSeen, markDodoIntroSeen } from './prefs.ts'
 
 type Process = Extract<Row, { kind: 'process' }>
 type CommandRow = Extract<Row, { kind: 'command' }>
 /** A cell: a row, or, while its turn is open, one entry of that turn. Small cells keep the list's measuring cheap and its scroll position steady. */
-type Item = Row | { kind: 'entry'; id: string; processId: string; entry: Entry; last: boolean } | { kind: 'outgoing'; id: string; message: Outgoing } | { kind: 'working'; id: string }
+type Item = Row | { kind: 'entry'; id: string; processId: string; entry: Entry; cards?: Card[]; last: boolean } | { kind: 'outgoing'; id: string; message: Outgoing } | { kind: 'working'; id: string }
 const openBySession = new Map<string, Set<string>>()
 const LINE = 22
 const ESTIMATED_ROW = 48, TOP_PADDING = 21, BOTTOM_PADDING = 4
@@ -53,20 +58,26 @@ let requestCounter = 0
 /** A child chat: a subagent of `parentSessionId`, read and continued through its parent, as Desktop opens it. */
 export interface ChildOf { parentSessionId: string; subagent: Subagent }
 
-export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => void; onComputer?: () => void; isCurrent?: () => boolean; child?: ChildOf; onOpenChild?: (child: Child) => void; activity?: ChatActivity; where?: { title: string; path: string }; at?: string }) {
+export function ChatScreen(props: { sessionId: string; onOpenSession?: OpenSession; onNoteChange?: (change: NoteChange) => void; onTitle: (t: string) => void; onComputer?: () => void; update?: UpdateOptions; isCurrent?: () => boolean; child?: ChildOf; onOpenChild?: (child: Child) => void; activity?: ChatActivity; where?: { title: string; path: string }; at?: string; introShown?: () => boolean; onIntroDismiss?: () => void }) {
   const child = props.child
   const composer = child ? composerOf(child.subagent.mode) : 'compose'
+  const message = () => conversation(props.sessionId) ? dodoWords().message : S.message
   const cache = offlineCache()
   const saved = cache?.chat(props.sessionId)
   const copiedAt = signal(saved?.at ?? 0)
   const live = signal(false)
   effect(() => { if (connection() !== 'online') live.set(false) })
-  const fold = new Fold(trying())
+  const fold = new Fold({ sample: trying(), dodo: !!conversation(props.sessionId) })
   const rows = signal<Row[]>(saved?.rows ?? [])
   const running = signal(false)
   const model = signal<Selection | undefined>(undefined)
   const loaded = signal(Boolean(saved?.at))
   const error = signal('')
+  const showIntro = () => loaded() && conversation(props.sessionId) && (props.introShown?.() || (!rows().length && dodoIntroSeen() === false))
+  effect(() => {
+    if (loaded() && conversation(props.sessionId) && rows().length && dodoIntroSeen() === false) markDodoIntroSeen()
+  })
+  const dismissIntro = () => { props.onIntroDismiss?.(); markDodoIntroSeen() }
   const { draft, attached, uploading, outbox } = composerState(cache ?? dsh(), child ? [child.parentSessionId, child.subagent.id] : [props.sessionId], saved?.draft)
   // A subagent's chat takes text only; a take is cancelled whenever sending could not reach the computer.
   // A tap without a computer to transcribe explains why (the sample, or the computer out of reach) instead of recording.
@@ -178,14 +189,23 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
     }, 30)
   })
   effect(() => { if (loaded() && !rows().length) placed.set(true) })
-  effect(() => { if (keyboardFrame().height > 0 && untracked(following)) setTimeout(() => { if (following() && !touching) scrollEnd(true) }, 80) })
+  if (platform.os !== 'android') effect(() => { if (keyboardFrame().height > 0 && untracked(following)) setTimeout(() => { if (following() && !touching) scrollEnd(true) }, 80) })
   const toEnd = () => { following.set(true); scrollEnd(true) }
+  effect(() => {
+    if (!props.introShown?.() || !showIntro()) return
+    following.set(false)
+    const timer = setTimeout(() => list?.scrollToOffset({ offset: 0, animated: !reduceMotion() }), 80)
+    cleanup(() => clearTimeout(timer))
+  })
   let previous: Item[] = []
   const items = computed<Item[]>(() => {
     const next = rows().flatMap((r): Item[] => {
       if (r.kind === 'user' && arrivedAs.has(r.id)) return [{ ...r, id: arrivedAs.get(r.id)! }]
       if (r.kind !== 'process' || !open().has(r.id)) return [r]
-      return [r, ...r.entries.map((entry, index): Item => ({ kind: 'entry', id: `${r.id}/${entry.id}`, processId: r.id, entry, last: index === r.entries.length - 1 }))]
+      // Keep the link on the action that first introduced the session, not a later listing.
+      const owner = new Map(r.steps.flatMap(s => (s.cards ?? []).map(c => [c.session, s.callId] as const)).reverse())
+      return [r, ...r.entries.map((entry, index): Item => ({ kind: 'entry', id: `${r.id}/${entry.id}`, processId: r.id, entry, last: index === r.entries.length - 1,
+        cards: entry.kind === 'step' ? entry.step.cards?.filter(c => owner.get(c.session) === entry.step.callId) : undefined }))]
     })
     if (awaitingFirstStep(rows(), running())) next.push({ kind: 'working', id: 'working' })
     for (const o of outbox()) if (!o.held) next.push({ kind: 'outgoing', id: o.id, message: o })
@@ -238,7 +258,8 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
   effect(() => {
     const h = below(), v = viewport()
     if (h >= 0 && v > 0 && !followsEnd(h, v)) { anchor.set(undefined); following.set(false); return }
-    if (following() && !touching && followTimer === undefined) followTimer = setTimeout(() => {
+    // Android's native list follows the end through an IME resize; a timer can scroll to the old viewport.
+    if (platform.os !== 'android' && following() && !touching && followTimer === undefined) followTimer = setTimeout(() => {
       followTimer = undefined
       if (following() && !touching) scrollEnd(false)
     }, 30)
@@ -283,6 +304,7 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
     } catch (e) { haptic('reject'); mark(o.id, { state: 'failed', error: readable(e) }) }
   }
   const enqueue = (text: string, drafts: Outgoing['drafts']) => {
+    if (conversation(props.sessionId)) dismissIntro()
     const o = outgoing(`phone-${Date.now().toString(36)}-${requestCounter++}`, text, drafts, rows(), outbox(), running())
     outbox.update((l) => [...l, o]); if (!o.held) pin(o.id)
     void deliver(o)
@@ -373,7 +395,11 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
       <View class="flex-1" onTouchStart={() => { userMoved = true; touching = true; if (todosOpen()) todosOpen.set(false) }} onTouchEnd={() => { touching = false }} onTouchCancel={() => { touching = false }}>
       <List ref={list} each={cells()} keyExtractor={(r) => r.id} estimatedItemSize={ESTIMATED_ROW} testID="thread" style={{ flex: 1, opacity: placed() ? 1 : 0 }} class="transition-opacity duration-150" scrollbar={false}
         onLayout={(e) => viewport.set(e.bounds.size.height)}
-        maintainVisibleContentPosition={{}} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled"
+        header={() => <If when={showIntro()}><DodoIntro onExample={setDraft} onDismiss={dismissIntro} /></If>}
+        footer={() => <>
+          <If when={conversation(props.sessionId) && props.onOpenSession}><WatchedAsks id={props.sessionId} onOpen={props.onOpenSession!} onError={m => error.set(m)} /></If>
+        </>}
+        maintainVisibleContentPosition={platform.os === 'android' && following() ? { autoscrollToBottomThreshold: END_SLACK } : {}} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled"
         contentStyle={{ paddingHorizontal: contentInset(), paddingTop: TOP_PADDING, paddingBottom: BOTTOM_PADDING }} scrollEventThrottle={50}
         onScrollDragStart={() => { userMoved = true }}
         onViewableItemsChange={({ viewableItems }) => firstVisibleId.set(viewableItems[0]?.key)}
@@ -384,15 +410,15 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
         {(r) => {
           let last: Item
           const item = computed(() => last = byId().get(r().id) ?? last)
-          return <RowView sessionId={props.sessionId} item={item} line={line} live={() => running() && r().id === lastProcess()} open={() => open().has(r().id)} toggle={() => toggle(r().id)}
+          return <RowView onOpenSession={props.onOpenSession} onNoteChange={props.onNoteChange} sessionId={props.sessionId} item={item} line={line} live={() => running() && r().id === lastProcess()} open={() => open().has(r().id)} toggle={() => toggle(r().id)}
           animateWork={() => workActive() && r().id === workRow()}
           canResend={() => lastFailure()?.id === r().id && !!resendPrompt()} resend={resend}
           continuation={{ visible: () => failedEnding() !== undefined && r().id === `failure:${failedEnding()}`, state: continuationState, blocked: continuationBlocked, send: continueGeneration, refresh: refreshContinuation }}
-          onHeight={(h) => measure(r().id, h)} busy={running} retry={(o) => deliver(o)} discard={drop} computer={props.onComputer} footer={() => footers().get(r().id) ?? ''} fresh={fresh} /> }}
+          onHeight={(h) => measure(r().id, h)} busy={running} retry={(o) => deliver(o)} discard={drop} update={props.update} footer={() => footers().get(r().id) ?? ''} fresh={fresh} /> }}
       </List>
       <Each of={pinned()} key={p => p.id}>{p => (
         <View class="absolute top-0 left-0 right-0 bg-background border-b border-border" style={{ paddingHorizontal: contentInset() }}>
-          <ProcessView pinned process={p} line={line} live={() => running() && p().id === lastProcess()} animateWork={() => workActive() && p().id === workRow()} open={() => true} toggle={() => toggle(p().id, true)} />
+          <ProcessView pinned dodo={!!conversation(props.sessionId)} process={p} line={line} live={() => running() && p().id === lastProcess()} animateWork={() => workActive() && p().id === workRow()} open={() => true} toggle={() => toggle(p().id, true)} />
         </View>
       )}</Each>
       </View>
@@ -401,7 +427,11 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
         style={{ bottom: 116 + (keyboardFrame().height > 0 ? 0 : insets().bottom), transitionTimingFunction: STANDARD, pointerEvents: latest() ? 'auto' : 'none' }}>
         <Icon name="chevronDown" size={18} class="tint-foreground" />
       </View>
-      <If when={props.where && loaded() && !items().length}><BlankChat title={props.where!.title} path={props.where!.path} /></If>
+      <If when={loaded() && !items().length}>
+        <If when={conversation(props.sessionId)} else={<If when={props.where}><BlankChat title={props.where!.title} path={props.where!.path} /></If>}>
+          <If when={!showIntro() && dodoIntroSeen() === true}><DodoEmpty id={props.sessionId} /></If>
+        </If>
+      </If>
       <If when={!loaded() && !error() && connection() !== 'offline'}><View class="absolute inset-0 items-center justify-center pointer-events-none"><Text class="text-muted-foreground text-[15px]">{S.connecting}</Text></View></If>
       <If when={!loaded() && connection() === 'offline'}><View class="absolute inset-0 items-center justify-center px-6 pointer-events-none"><Text class="text-muted-foreground text-[15px] text-center">{S.noSavedHistory}</Text></View></If>
       <If when={(error() || interfaceError()) && connection() !== 'offline'}>
@@ -436,7 +466,7 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
         <ComposerFrame>
           <DraftChips items={attached} uploading={uploading} remove={(d) => { forget(d); attached.update((l) => l.filter((x) => x.id !== d.id)) }} />
           {/* Native inputs opt into focus tracking so the enclosing focus-within border receives it. */}
-          <Input ref={input} placeholder={S.message} accessibilityLabel={S.message} value={draft()} onChange={(e) => draft.set(e.value)} multiline submitBehavior="newline" testID="composer"
+          <Input ref={input} placeholder={message()} accessibilityLabel={message()} value={draft()} onChange={(e) => draft.set(e.value)} multiline submitBehavior="newline" testID="composer"
             onSelectionChange={(e) => caret.set(e.end)}
             onContentSizeChange={(e) => composerHeight.set(Math.min(Math.max(e.size.height, LINE), LINE * 6))}
             style={{ height: composerHeight() + 16 }} class="bg-transparent focus:bg-transparent px-[14px] pt-[10px] pb-[6px] text-foreground placeholder:text-muted-foreground text-[15px] leading-[22px]" />
@@ -475,17 +505,31 @@ export function ChatScreen(props: { sessionId: string; onTitle: (t: string) => v
 }
 
 /** One cell; it reads `props.item()` where it is used because the List reuses cells for other rows. */
-function RowView(props: { sessionId: string; item: () => Item; line: () => LiveLine; live: () => boolean; animateWork: () => boolean; open: () => boolean; toggle: () => void; onHeight: (h: number) => void; busy: () => boolean; retry: (o: Outgoing) => void; discard: (id: string) => void; computer?: () => void; footer: () => string; fresh: (id: string) => boolean; canResend: () => boolean; resend: () => void; continuation: { visible: () => boolean; state: () => ContinuationState; blocked: () => 'offline' | 'draft' | undefined; send: () => void; refresh: () => void } }) {
+function RowView(props: { onOpenSession?: OpenSession; onNoteChange?: (change: NoteChange) => void; sessionId: string; item: () => Item; line: () => LiveLine; live: () => boolean; animateWork: () => boolean; open: () => boolean; toggle: () => void; onHeight: (h: number) => void; busy: () => boolean; retry: (o: Outgoing) => void; discard: (id: string) => void; update?: UpdateOptions; footer: () => string; fresh: (id: string) => boolean; canResend: () => boolean; resend: () => void; continuation: { visible: () => boolean; state: () => ContinuationState; blocked: () => 'offline' | 'draft' | undefined; send: () => void; refresh: () => void } }) {
   const kind = () => props.item().kind
   const sent = () => { const i = props.item(); return i.kind === 'outgoing' ? [i.message] : [] }
   const text = () => (props.item() as { text?: string }).text ?? ''
   const process = () => (kind() === 'process' ? [props.item() as Process] : [])
   const entry = () => { const i = props.item(); return i.kind === 'entry' ? [i] : [] }
+  const reported = () => { const i = props.item(); return i.kind === 'user' && i.report ? [{ id: i.id, report: i.report }] : [] }
+  const options = () => ({ streaming: Boolean((props.item() as { streaming?: boolean }).streaming) })
+  const dodo = () => !!conversation(props.sessionId)
+  const linkedSpeech = () => { const i = props.item(); return i.kind === 'entry' && i.entry.kind === 'say' && props.onOpenSession && dodo() ? i.entry : undefined }
+  const target = (url: string) => props.onOpenSession ? reportSession(url, props.sessionId) : undefined
+  const openReportLink = ({ url }: { url: string }) => { const session = target(url); if (session) props.onOpenSession?.(session) }
+  const reportDocument = computed(() => {
+    const i = props.item()
+    const reply = i.kind === 'assistant' ? i : linkedSpeech()
+    if (reply) return plainReportLinks(reply.text, url => !!target(url), i.kind === 'assistant' ? options() : undefined)
+  })
   return (
     <View class={kind() === 'entry' && (props.item() as Extract<Item, { kind: 'entry' }>).last ? 'pb-3' : kind() === 'entry' || (kind() === 'process' && props.open()) ? 'pb-[6px]' : 'pb-4'} onLayout={(e) => props.onHeight(e.bounds.size.height)}>
-      <Each of={entry()} key={(e) => e.id}>{(e) => <EntryView entry={() => e().entry} />}</Each>
-      <If when={kind() === 'user'}>
+      <Each of={entry()} key={(e) => e.id}>{(e) => <EntryView dodo={dodo()} entry={() => e().entry} cards={() => e().cards ?? []} onOpen={props.onOpenSession}
+        document={reportDocument} onLinkPress={linkedSpeech() ? openReportLink : undefined} />}</Each>
+      <Each of={reported()} key={r => r.id}>{r => <Report report={r().report} onOpen={props.onOpenSession} />}</Each>
+      <If when={kind() === 'user' && !reported().length}>
         <View class="items-end">
+          <If when={fromDodo((props.item() as { rpcId?: string }).rpcId)}><Text testID="from-dodo" class="text-muted-foreground text-[12px] mb-1">{dodoWords().from}</Text></If>
           <SentAttachments sessionId={props.sessionId} items={() => (props.item() as { attachments?: Attached[] }).attachments ?? []} />
           <If when={text()}><Bubble text={text()} /></If>
         </View>
@@ -501,13 +545,14 @@ function RowView(props: { sessionId: string; item: () => Item; line: () => LiveL
       </If>
       <Each of={kind() === 'assistant' ? [props.item().id] : []} key={(id) => id}>{(id) => { const m = createMotion(props.fresh(id()) ? { enter: appear } : {}); return (
         <View class="self-stretch" onLongPress={() => messageMenu(text(), true)} testID="reply" style={m.style}>
-          <TextView markdown={text()} codeBlockActions={[{ id: 'copy', label: S.copy }]} options={{ streaming: Boolean((props.item() as { streaming?: boolean }).streaming) }} links="open"
+          <TextView markdown={reportDocument() ? undefined : text()} document={reportDocument()} codeBlockActions={[{ id: 'copy', label: S.copy }]} options={options()} links="open"
+            onLinkPress={openReportLink}
             classes={{ root: 'text-foreground text-[15px] leading-[23px]', code: 'font-mono text-[13px] bg-secondary rounded-[4px]', codeBlock: 'font-mono text-[12px] leading-[18px] bg-card border border-border rounded-[10px]' }} />
         </View>
       ) }}</Each>
-      <If when={kind() === 'presented'}><View class="gap-2"><Each of={(props.item() as Extract<Row, { kind: 'presented' }>).files ?? []} key={f => `${f.seq}:${f.index}`}>{f => <PresentedCard sessionId={props.sessionId} file={f()} computer={props.computer} />}</Each></View></If>
+      <If when={kind() === 'presented'}><View class="gap-2"><Each of={(props.item() as Extract<Row, { kind: 'presented' }>).files ?? []} key={f => `${f.seq}:${f.index}`}>{f => <PresentedCard sessionId={props.sessionId} file={f()} {...props.update} />}</Each></View></If>
       <If when={props.footer()}><CopyButton text={props.footer} /></If>
-      <Each of={process()} key={(p) => p.id}>{(p) => <ProcessView process={p} line={props.line} live={props.live} animateWork={props.animateWork} open={props.open} toggle={props.toggle} />}</Each>
+      <Each of={process()} key={(p) => p.id}>{(p) => <ProcessView dodo={dodo()} process={p} line={props.line} live={props.live} animateWork={props.animateWork} open={props.open} toggle={props.toggle} onNoteChange={props.onNoteChange} />}</Each>
     </View>
   )
 }
@@ -543,9 +588,9 @@ function latestInterfaces(steps: Step[]): Step[] {
   return [...byTitle.values()]
 }
 
-function ProcessView(props: { pinned?: boolean; process: () => Process; line: () => LiveLine; live: () => boolean; animateWork: () => boolean; open: () => boolean; toggle: () => void }) {
+function ProcessView(props: { pinned?: boolean; dodo: boolean; process: () => Process; line: () => LiveLine; live: () => boolean; animateWork: () => boolean; open: () => boolean; toggle: () => void; onNoteChange?: (change: NoteChange) => void }) {
   const h = () => headline(props.process(), props.live() && props.process().endedAt === undefined)
-  const title = () => h().label === 'done' ? finishedTitle(props.process()) : liveText(props.line(), h().label)
+  const title = () => props.dodo && props.process().steps.length ? `${S.done.tools} ${props.process().steps.length}` : h().label === 'done' ? finishedTitle(props.process()) : liveText(props.line(), h().label)
   return (
     <View class="self-stretch">
       <View role="button" testID={props.pinned ? 'process-pinned' : 'process'} accessibilityLabel={title()} accessibilityState={{ expanded: props.open() }} onPress={props.toggle} hitSlop={{ top: 8, bottom: 8 }} class="self-stretch flex-row items-center gap-[6px] py-[4px] active:opacity-60">
@@ -558,20 +603,31 @@ function ProcessView(props: { pinned?: boolean; process: () => Process; line: ()
           <Chevron dir="right" font={14} />
         </View>
       ))}
+      <Each of={props.dodo && props.onNoteChange ? props.process().steps.filter(s => s.change) : []} key={s => s.callId}>{s => (
+        <View role="button" testID={`notes-change-${s().callId}`} onPress={() => props.onNoteChange?.(s().change!)} hitSlop={{ top: 8, bottom: 8 }} class="self-stretch flex-row items-center gap-[6px] py-[4px] active:opacity-60">
+          <Text class="shrink-0 text-muted-foreground text-[12px] leading-5">{s().change!.file === 'MEMORY.md' ? dodoWords().note.updatedMemory : dodoWords().note.updatedInstructions}</Text>
+          <Chevron dir="right" font={13} class="tint-muted-foreground" />
+          <Text class="shrink min-w-0 text-muted-foreground text-[12px] leading-5 line-clamp-1">{s().change!.added[0] ?? s().change!.removed[0]}</Text>
+        </View>
+      )}</Each>
     </View>
   )
 }
 
 /** Each entry is indented under the turn's single disclosure. */
-function EntryView(props: { entry: () => Entry }) {
+function EntryView(props: { entry: () => Entry; dodo: boolean; cards: () => Card[]; onOpen?: OpenSession; document: () => ReturnType<typeof plainReportLinks>; onLinkPress?: (event: { url: string }) => void }) {
   const text = () => { const e = props.entry(); return e.kind !== 'step' ? [e] : [] }
   const step = () => { const e = props.entry(); return e.kind === 'step' ? [e.step] : [] }
   return (
     <View class="ml-[2px] pl-[14px] border-l border-border">
       <Each of={text()} key={(e) => e.id}>{(e) => (
-        <TextView markdown={e().text} classes={{ root: e().kind === 'think' ? 'text-muted-foreground text-[13px] leading-5' : 'text-foreground text-[14px] leading-[21px]', code: 'font-mono text-[12px]', codeBlock: 'font-mono text-[12px] bg-card border border-border rounded-[8px]' }} />
+        <TextView markdown={props.document() ? undefined : e().text} document={props.document()} onLinkPress={props.onLinkPress}
+          classes={{ root: e().kind === 'think' ? 'text-muted-foreground text-[13px] leading-5' : 'text-foreground text-[14px] leading-[21px]', code: 'font-mono text-[12px]', codeBlock: 'font-mono text-[12px] bg-card border border-border rounded-[8px]' }} />
       )}</Each>
-      <Each of={step()} key={(st) => st.callId}>{(st) => <StepView step={st()} />}</Each>
+      <Each of={step()} key={(st) => st.callId}>{(st) => <If when={props.dodo} else={<StepView step={st()} />}>
+        <View testID={`step-${st().callId}`} class="flex-row flex-wrap items-center gap-[6px]"><Text class="text-foreground text-[13px] leading-[18px] font-medium">{dodoWords().action(st().tool, st().status)}</Text>
+          <Each of={props.cards()} key={c => c.session}>{c => <SessionLink session={c().session} onOpen={props.onOpen!} />}</Each></View>
+      </If>}</Each>
     </View>
   )
 }

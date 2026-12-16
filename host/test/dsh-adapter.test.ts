@@ -296,9 +296,9 @@ for (const kind of ['question', 'approval'] as const) test(`adapter to feed reco
   h.frame.cursor = 1; h.frame.projections.asOfSeq = 1;
   if (kind === 'question') (h.frame.projections.values.userQuestions.active as unknown[]).push({ callId: 'q', state: 'open', questions: [{ id: 'one', question: 'Synthetic' }] });
   const state = new HostState(join(h.dir, 'notification-test.sqlite'));
-  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic');
+  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic', () => {});
   const feed = new NotificationFeed(state, h.adapter.notifications()!); h.closeBeforeCleanup(async () => { await feed.close(); state.close(); });
-  await feed.start(); feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }); await feed.idle();
+  await feed.start(); feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {}); await feed.idle();
   const head = (await feed.page(device.deviceId)).nextCursor;
   t.mock.timers.tick(60000); await feed.idle();
   assert.equal((await h.adapter.notifications()!.evidence('session-fixture', new AbortController().signal)).pending, true, 'running:false must not suppress an authoritative open request');
@@ -337,15 +337,15 @@ test('registry sessions map by canonical cwd, hide archived/missing roots, and c
   archived = ['session-fixture'];
   assert.deepEqual((await adapter.listSessions(signal)).map(item => item.id), ['beta-session']);
   await assert.rejects(adapter.snapshot('session-fixture', signal), { code: 'not_found' });
-  await assert.rejects(adapter.prompt('session-fixture', 'Not visible', requestId, signal, 'alpha'), { code: 'not_found' });
-  await assert.rejects(adapter.cancel('session-fixture', signal, 7, 'alpha'), { code: 'not_found' });
+  await assert.rejects(adapter.prompt('session-fixture', 'Not visible', requestId, signal, 'alpha', undefined, () => signal.throwIfAborted()), { code: 'not_found' });
+  await assert.rejects(adapter.cancel('session-fixture', signal, 7, 'alpha', () => signal.throwIfAborted()), { code: 'not_found' });
   assert.equal(h.calls().cancelled, undefined, 'archived cancellation must not reach upstream');
   rows = rows.filter(item => item.id !== 'alpha');
-  await assert.rejects(adapter.createSession({ workspaceId: 'alpha', requestId }, signal, 'alpha'), { code: 'not_found' });
-  await adapter.createSession({ workspaceId: 'beta', requestId }, signal, 'beta');
+  await assert.rejects(adapter.createSession({ workspaceId: 'alpha', requestId }, signal, 'alpha', () => signal.throwIfAborted()), { code: 'not_found' });
+  await adapter.createSession({ workspaceId: 'beta', requestId }, signal, 'beta', () => signal.throwIfAborted());
   assert.deepEqual(h.calls().created, { workspaceId: 'beta', sessionId: 'session-7b15f469-52f6-4f44-a0a1-c2b8575e3f90' }, 'registry create must attach through the inspected controller workspaceId lane, never combine it with cwd');
   rows = [];
-  await assert.rejects(adapter.createSession({ workspaceId: 'beta', requestId }, signal, 'beta'), { code: 'not_found' });
+  await assert.rejects(adapter.createSession({ workspaceId: 'beta', requestId }, signal, 'beta', () => signal.throwIfAborted()), { code: 'not_found' });
 });
 
 test('authorized mutations reject identity changes during adapter preparation and cold iterator cleanup', async t => {
@@ -366,7 +366,7 @@ test('authorized mutations reject identity changes during adapter preparation an
     } });
     t.after(async () => { adapter.dispose(); });
     const signal = new AbortController().signal;
-    const mutation = operation === 'prompt' ? adapter.prompt('session-fixture', 'Must remain in alpha', requestId, signal, 'alpha') : operation === 'cancel' ? adapter.cancel('session-fixture', signal, 7, 'alpha') : adapter.createSession({ workspaceId: 'alpha', requestId }, signal, 'alpha');
+    const mutation = operation === 'prompt' ? adapter.prompt('session-fixture', 'Must remain in alpha', requestId, signal, 'alpha', undefined, () => signal.throwIfAborted()) : operation === 'cancel' ? adapter.cancel('session-fixture', signal, 7, 'alpha', () => signal.throwIfAborted()) : adapter.createSession({ workspaceId: 'alpha', requestId }, signal, 'alpha', () => signal.throwIfAborted());
     await assert.rejects(mutation, { code: 'not_found' }, operation);
   }
   assert.deepEqual(h.calls(), { prompted: undefined, cancelled: undefined, created: undefined });
@@ -384,7 +384,7 @@ test('canonical case-distinct cwd results cannot authorize an unregistered path 
     const adapter = await createDshAdapter({ dshVersion: '0.2.0-rc.2', sessionController: h.controller, ...scope, realpath: async () => canonicalOther });
     t.after(async () => { adapter.dispose(); });
     assert.deepEqual(await adapter.listSessions(new AbortController().signal), []);
-    await assert.rejects(adapter.prompt('session-fixture', 'Never cross canonical identity', requestId, new AbortController().signal, 'alpha'), { code: 'not_found' });
+    await assert.rejects(adapter.prompt('session-fixture', 'Never cross canonical identity', requestId, new AbortController().signal, 'alpha', undefined, () => {}), { code: 'not_found' });
   }
   assert.equal(h.calls().prompted, undefined);
 });
@@ -465,7 +465,7 @@ test('only owner-configured canonical workspace roots and ordinary sessions are 
   ]);
   assert.deepEqual((await h.adapter.listSessions(new AbortController().signal)).map((item) => item.id), ['session-fixture', 'alias']);
   await assert.rejects(h.adapter.snapshot('unknown', new AbortController().signal), { code: 'not_found' });
-  await assert.rejects(h.adapter.prompt('child', 'Text', requestId, new AbortController().signal, 'alpha'), { code: 'not_found' });
+  await assert.rejects(h.adapter.prompt('child', 'Text', requestId, new AbortController().signal, 'alpha', undefined, () => {}), { code: 'not_found' });
   assert.deepEqual(h.cleanup(), { closed: 0, resumed: 0 });
   assert.deepEqual(h.calls(), { created: undefined, prompted: undefined, cancelled: undefined });
 });
@@ -474,10 +474,10 @@ test('create adopts a stable UUID-derived identity at the configured root and pr
   const h = await harness(t);
   const signal = new AbortController().signal;
   assert.deepEqual(await h.adapter.listPresets(signal), [{ id: 'working', name: 'Working preset' }]);
-  await assert.rejects(h.adapter.createSession({ workspaceId: h.alpha, requestId }, signal, h.alpha), { code: 'not_found' });
-  await assert.rejects(h.adapter.createSession({ workspaceId: 'alpha', presetId: 'broken', requestId }, signal, 'alpha'), { code: 'invalid_request' });
-  assert.deepEqual(await h.adapter.createSession({ workspaceId: 'alpha', presetId: 'working', requestId }, signal, 'alpha'), { sessionId: 'session-7b15f469-52f6-4f44-a0a1-c2b8575e3f90' });
-  await h.adapter.prompt('session-fixture', 'Hello', requestId, signal, 'alpha');
+  await assert.rejects(h.adapter.createSession({ workspaceId: h.alpha, requestId }, signal, h.alpha, () => signal.throwIfAborted()), { code: 'not_found' });
+  await assert.rejects(h.adapter.createSession({ workspaceId: 'alpha', presetId: 'broken', requestId }, signal, 'alpha', () => signal.throwIfAborted()), { code: 'invalid_request' });
+  assert.deepEqual(await h.adapter.createSession({ workspaceId: 'alpha', presetId: 'working', requestId }, signal, 'alpha', () => signal.throwIfAborted()), { sessionId: 'session-7b15f469-52f6-4f44-a0a1-c2b8575e3f90' });
+  await h.adapter.prompt('session-fixture', 'Hello', requestId, signal, 'alpha', undefined, () => signal.throwIfAborted());
   assert.deepEqual(h.calls().created, { cwd: h.alpha, agentPreset: 'working', sessionId: 'session-7b15f469-52f6-4f44-a0a1-c2b8575e3f90' });
   assert.deepEqual(h.calls().prompted, { sessionId: 'session-fixture', requestId, mode: 'queue', content: [{ type: 'text', text: 'Hello' }] });
 });
@@ -511,10 +511,10 @@ test('the explicitly labelled fixture responds locally after delay, deduplicates
     const signal = new AbortController().signal;
     assert.equal(adapter.upstreamVersion, 'fixture');
     assert.equal((await adapter.snapshot(FIXTURE.existingSessionId, signal)).messages[0]?.text, FIXTURE.existingMessage);
-    const created = await adapter.createSession({ workspaceId: FIXTURE.workspaceId, requestId }, signal, FIXTURE.workspaceId);
+    const created = await adapter.createSession({ workspaceId: FIXTURE.workspaceId, requestId }, signal, FIXTURE.workspaceId, () => signal.throwIfAborted());
     assert.equal((await adapter.snapshot(created.sessionId, signal)).session.title, FIXTURE.createdSessionTitle);
-    await adapter.prompt(created.sessionId, 'DSH_ANYWHERE_ACCEPTANCE_SYNTHETIC_PROMPT_V1', requestId, signal, FIXTURE.workspaceId);
-    await adapter.prompt(created.sessionId, 'DSH_ANYWHERE_ACCEPTANCE_SYNTHETIC_PROMPT_V1', requestId, signal, FIXTURE.workspaceId);
+    await adapter.prompt(created.sessionId, 'DSH_ANYWHERE_ACCEPTANCE_SYNTHETIC_PROMPT_V1', requestId, signal, FIXTURE.workspaceId, undefined, () => signal.throwIfAborted());
+    await adapter.prompt(created.sessionId, 'DSH_ANYWHERE_ACCEPTANCE_SYNTHETIC_PROMPT_V1', requestId, signal, FIXTURE.workspaceId, undefined, () => signal.throwIfAborted());
     const watching = adapter.watch(created.sessionId, signal)[Symbol.asyncIterator]();
     assert.equal((await watching.next()).value.activity, 'running');
     assert.equal((await watching.next()).value.messages.at(-1)?.text, FIXTURE.expectedAssistantText);
@@ -544,7 +544,7 @@ test('the plugin composes and disposes with actual installed Cordis and harmless
   assert.equal(response.status, 401);
   const admin = new (await import('../src/state.ts')).HostState(config.statePath);
   try {
-    const paired = admin.consumePairing(admin.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Notification stub');
+    const paired = admin.consumePairing(admin.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Notification stub', () => {});
     const headers = { Authorization: 'Bearer ' + paired.deviceToken, 'Content-Type': 'application/json' };
     assert.equal((await fetch(`http://127.0.0.1:${port}/v1/notification-settings`, { method: 'PUT', headers, body: JSON.stringify({ expectedRevision: 0, enabled: true, projects: [], chats: [] }) })).status, 200);
     const head = await (await fetch(`http://127.0.0.1:${port}/v1/notification-events`, { headers })).json();
@@ -772,9 +772,9 @@ test('cancellation rejects stale observations and acknowledges a request without
   const h = await harness(t);
   h.row.running = true;
   const signal = new AbortController().signal;
-  await assert.rejects(h.adapter.cancel('session-fixture', signal, 6, 'alpha'), { code: 'conflict' });
+  await assert.rejects(h.adapter.cancel('session-fixture', signal, 6, 'alpha', () => signal.throwIfAborted()), { code: 'conflict' });
   assert.equal(h.calls().cancelled, undefined);
-  await h.adapter.cancel('session-fixture', signal, 7, 'alpha');
+  await h.adapter.cancel('session-fixture', signal, 7, 'alpha', () => signal.throwIfAborted());
   assert.deepEqual(h.calls().cancelled, { sessionId: 'session-fixture' });
   assert.equal((await h.adapter.snapshot('session-fixture', signal)).session.running, true);
 });
@@ -823,7 +823,7 @@ test('six hundred session listings deduplicate distinct cwd only within each fre
   assert.equal(resolutions, 10, 'another list must resolve every distinct cwd anew');
   target = h.dir;
   assert.deepEqual(await adapter.listSessions(signal), []);
-  await assert.rejects(adapter.prompt('synthetic-0', 'No stale admission', requestId, signal, 'alpha'), { code: 'not_found' });
+  await assert.rejects(adapter.prompt('synthetic-0', 'No stale admission', requestId, signal, 'alpha', undefined, () => signal.throwIfAborted()), { code: 'not_found' });
   assert.equal(h.calls().prompted, undefined);
   target = h.alpha;
   assert.equal((await adapter.listSessions(signal)).length, 600);
@@ -849,7 +849,7 @@ test('request-local cwd dedup is bounded and retries missing paths on the next l
 test('operator-declared unsupported versions are rejected and no preset registry means host default only', async (t) => {
   const h = await harness(t);
   const options = { sessionController: h.controller, workspaces: [{ id: 'alpha', name: 'Alpha', path: h.alpha }] };
-  await assert.rejects(createDshAdapter({ ...options, dshVersion: '0.2.0-rc.3' }), { code: 'unsupported_dsh_version', message: 'Supported DSH versions: 0.2.0-rc.2, every 0.2.1 or 0.2.3 release or pre-release, every 0.2.2 release candidate or release, and every later version below 1.0.0. Check dsh --version before declaring dshVersion.' });
+  await assert.rejects(createDshAdapter({ ...options, dshVersion: '0.2.0-rc.3' }), { code: 'unsupported_dsh_version', message: 'Supported DSH versions: 0.2.0-rc.2, every 0.2.1, 0.2.3 or 0.3.0 release or pre-release, every 0.2.2 release candidate or release, and every later version below 1.0.0. Check dsh --version before declaring dshVersion.' });
   await assert.rejects(createDshAdapter({ ...options, dshVersion: '0.2.2-alpha.2' }), { code: 'unsupported_dsh_version' });
   const rc = await createDshAdapter({ ...options, dshVersion: '0.2.2-rc.1' });
   t.after(async () => { rc.dispose(); });
@@ -869,7 +869,7 @@ test('operator-declared unsupported versions are rejected and no preset registry
   const noPresets = await createDshAdapter({ ...options, dshVersion: '0.2.0-rc.2' });
   t.after(async () => { noPresets.dispose(); });
   assert.deepEqual(await noPresets.listPresets(new AbortController().signal), []);
-  await assert.rejects(noPresets.createSession({ workspaceId: 'alpha', presetId: 'unknown', requestId }, new AbortController().signal, 'alpha'), { code: 'invalid_request' });
+  await assert.rejects(noPresets.createSession({ workspaceId: 'alpha', presetId: 'unknown', requestId }, new AbortController().signal, 'alpha', () => {}), { code: 'invalid_request' });
 });
 
 test('multi-project timestamps are relative to one demo start and keep default fixture dates unchanged', async t => {
@@ -897,12 +897,12 @@ test('multi-project timestamps are relative to one demo start and keep default f
   }
   t.mock.timers.setTime(startedAt + 2 * 3600_000);
   assert.deepEqual(await demo.listSessions(signal), sessions, 'existing timestamps are anchored once, not regenerated on reads');
-  const created = await demo.createSession({ workspaceId: 'demo-fund', requestId }, signal, 'demo-fund');
+  const created = await demo.createSession({ workspaceId: 'demo-fund', requestId }, signal, 'demo-fund', () => signal.throwIfAborted());
   assert.equal((await demo.snapshot(created.sessionId, signal)).session.updatedAt, startedAt + 1, 'subsequent multi-project mutations use the same start epoch');
   const defaultSnapshot = await plain.snapshot(FIXTURE.existingSessionId, signal);
   assert.equal(defaultSnapshot.session.updatedAt, 1700000000000);
   assert.deepEqual(defaultSnapshot.messages.map(item => item.createdAt), [1700000000000, 1700000000001]);
-  const defaultCreated = await plain.createSession({ workspaceId: FIXTURE.workspaceId, requestId }, signal, FIXTURE.workspaceId);
+  const defaultCreated = await plain.createSession({ workspaceId: FIXTURE.workspaceId, requestId }, signal, FIXTURE.workspaceId, () => signal.throwIfAborted());
   assert.equal((await plain.snapshot(defaultCreated.sessionId, signal)).session.updatedAt, 1700000000001);
 });
 

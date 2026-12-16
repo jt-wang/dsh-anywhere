@@ -2,15 +2,22 @@
 // web protocol, signed in as DSH's Desktop host signs in. Only a device paired with every workspace (the owner's
 // phone) may use it. The stand-in DSH (helpers/fake-dsh.ts) mints a host-bound cookie at GET /?token=.
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join, sep } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { WebSocket } from 'ws';
+import { createMobileAdminRoutes } from '../src/admin.ts';
 import { createDshRelay } from '../src/dsh-relay.ts';
 import { hostLoginUrl } from '../src/plugin.ts';
 import { startHostServer } from '../src/server.ts';
+import { speechStorage } from '../src/speech-storage.ts';
+import { createSelfUpdate, installSourceAllowed, SELF_BUNDLE } from '../src/self-update.ts';
+import { HostState } from '../src/state.ts';
+import { generateServerIdentity } from '../src/x509.ts';
+import { once } from 'node:events';
+import { request } from 'node:http';
 import type { HostAdapter, HostConfiguration } from '../src/types.ts';
 import { fakeDsh, TOKEN } from './helpers/fake-dsh.ts';
 
@@ -34,20 +41,155 @@ test('relay launch URL prefers legacy auth, otherwise uses the WebServer-scoped 
   } }, web, origin), expected);
 });
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, tls = false, registry?: typeof fetch) {
   const dsh = await fakeDsh(t);
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-route-')));
   const pkg = join(dir, 'p.nshpkg'); writeFileSync(pkg, 'signed-package-bytes');
   const ui = { packagePath: (id: string) => (id === 'call/1' ? pkg : undefined), rootKey: async () => 'root-public-key' };
   const config: HostConfiguration = { hostName: 'Synthetic', bind: '127.0.0.1', port: 0, statePath: join(dir, 'host.sqlite'), allowInsecureLoopback: true, workspaces: [{ id: 'alpha', name: 'alpha', path: dir }] };
-  const relay = createDshRelay({ ui, upstream: () => ({ origin: dsh.origin, loginUrl: `${dsh.origin}/?token=${TOKEN}` }) });
-  const host = await startHostServer({ config, adapter, dsh: () => relay });
+  const name = 'companion.example.test', identity = tls ? generateServerIdentity(name) : undefined;
+  if (identity) {
+    config.tls = { certPath: join(dir, 'cert.pem'), keyPath: join(dir, 'key.pem') };
+    writeFileSync(config.tls.certPath, identity.certPem); writeFileSync(config.tls.keyPath, identity.keyPem, { mode: 0o600 });
+  }
+  // A scratch DSH profile and home: DSH's default registries, no scope registry, and a lockfile pnpm would write.
+  const profileDir = join(dir, 'profiles', 'fixture'), home = join(dir, 'home'); mkdirSync(profileDir, { recursive: true }); mkdirSync(home);
+  dsh.answers.set('pluginManager/registries', () => ({ registry: null, fallbackRegistries: ['https://registry.npmmirror.com/'], resolved: 'https://registry.npmjs.org/' }));
+  const relay = createDshRelay({ ui, upstream: () => ({ origin: dsh.origin, loginUrl: `${dsh.origin}/?token=${TOKEN}` }), selfSource: call => installSourceAllowed(call, profileDir, {}, home, 'linux') });
+  const updater = registry && createSelfUpdate({ dir, statePath: config.statePath, currentVersion: '0.8.16', profileDir, env: {}, home, platform: 'linux', fetch: registry, call: (m, a, check) => relay.call(m, a, undefined, check),
+    allowed: id => { const d = host.state.getDevice(id); return !!d && d.grants.executeWorkspaceIds.includes('*'); } });
+  const host = await startHostServer({ config, adapter, profileDir, dsh: () => relay, ...(updater ? { selfUpdate: () => updater } : {}) });
   const base = (await host.start()).baseUrl;
   t.after(async () => { await relay.close(); await host.close(); rmSync(dir, { recursive: true, force: true }); });
-  const pair = (grants: { readWorkspaceIds: string[]; executeWorkspaceIds: string[] }) => host.state.consumePairing(host.state.createPairing(grants).pairingToken, 'Synthetic phone').deviceToken;
+  const pair = (grants: { readWorkspaceIds: string[]; executeWorkspaceIds: string[] }) => host.state.consumePairing(host.state.createPairing(grants).pairingToken, 'Synthetic phone', () => {}).deviceToken;
   const post = (path: string, token?: string, headers: Record<string, string> = {}) => fetch(`${base}/dsh${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers }, body: JSON.stringify(ENVELOPE) });
-  return { dsh, base, pair, post, host, owner: pair({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] }) };
+  return { dsh, base, pair, post, host, profileDir, ca: identity?.certPem, servername: name, owner: pair({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] }) };
 }
+
+test('a view-only phone reads model storage without evaluating profile expressions', async t => {
+  const { profileDir, pair, base } = await setup(t);
+  const reader = pair({ readWorkspaceIds: ['*'], executeWorkspaceIds: [] });
+  const method = 'speech/storage';
+  const storage = async () => {
+    const res = await fetch(`${base}/dsh/companion/${method}`, { method: 'POST', headers: { authorization: `Bearer ${reader}`, 'content-type': 'application/json' }, body: JSON.stringify({ ...ENVELOPE, method, payload: { args: {} } }) });
+    assert.equal(res.status, 200); return (await res.json()).result.value;
+  };
+  const homeDisplay = (p: string) => p.startsWith(homedir() + sep) ? '~' + p.slice(homedir().length) : p;
+  const defaults = await storage();
+  assert.equal(defaults.folder, homeDisplay(join(profileDir, '../../speech-to-text/sensevoice'))); assert.ok(defaults.freeBytes > 0);
+  const row = "- name: '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice'\n  config:\n    ";
+  writeFileSync(join(profileDir, 'cordis.yml'), row + 'dataRoot: ' + JSON.stringify(join(homedir(), 'example-models')));
+  assert.equal((await storage()).folder, `~${sep}example-models`); assert.equal((await storage()).configured, 'dataRoot');
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), row + `dataRoot: !!js 'process.cwd()'`);
+  assert.deepEqual(await storage(), { configured: 'dataRoot' });
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), row + 'modelDirectory: ' + JSON.stringify(profileDir));
+  const model = await storage(); assert.equal(model.modelDirectory, homeDisplay(profileDir)); assert.equal(model.folder, `~${sep}example-models`);
+});
+
+test('speech downloads use the data volume even with a separate model directory', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'speech-storage-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const downloads = join(dir, 'data'), models = join(dir, 'models');
+  const config = `- name: '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice'\n  config:\n    dataRoot: ${JSON.stringify(join(downloads, 'new'))}\n    modelDirectory: ${JSON.stringify(models)}`;
+  for (const [dataBytes, modelBytes] of [[0, 3e9], [3e9, 0]]) {
+    writeFileSync(join(dir, 'cordis.yml'), config);
+    const stat = async (path: string) => {
+      if (path === downloads || path === models) return { bavail: path === downloads ? dataBytes : modelBytes, bsize: 1 };
+      throw Object.assign(new Error('not created'), { code: 'ENOENT' });
+    };
+    const info = await speechStorage(dir, stat);
+    assert.equal(info.freeBytes, dataBytes); assert.equal(info.folder, join(downloads, 'new'));
+    assert.equal(info.modelDirectory, models); assert.ok(!info.vadConfigured);
+    writeFileSync(join(dir, 'cordis.yml'), config + `\n    vadModelPath: ${JSON.stringify(join(models, 'vad.onnx'))}`);
+    assert.equal((await speechStorage(dir, stat)).vadConfigured, true);
+  }
+});
+
+test('self update needs a control grant, checks the envelope, and records the phone before DSH runs', async t => {
+  const integrity = 'sha512-' + 'A'.repeat(86) + '==', version = '0.8.17', requestId = 'synthetic-1234';
+  const input = { integrity, version, requestId }, method = 'pluginManager/updateBundle';
+  let fetches = 0;
+  const { dsh, base, owner, pair, host, profileDir } = await setup(t, false, async () => { fetches++; return Response.json({ name: SELF_BUNDLE, version, dist: { integrity } }); });
+  const reader = pair({ readWorkspaceIds: ['*'], executeWorkspaceIds: [] });
+  const call = (method: string, args: Record<string, unknown>, token = owner) => fetch(`${base}/dsh/companion/${method}`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'r', method, payload: { args } }),
+  });
+  const caps = await fetch(`${base}/v1/capabilities`, { headers: { authorization: `Bearer ${reader}` } });
+  assert.equal((await caps.json()).capabilities.selfUpdate, true);
+  assert.deepEqual((await (await call('self/status', {}, reader)).json()).result.value, { running: '0.8.16' });
+  assert.equal((await call('self/update', input, reader)).status, 403);
+  for (const extra of [{ registry: 'https://foreign.example/' }, { name: 'other' }]) assert.equal((await (await call('self/update', { ...input, ...extra })).json()).error.code, 'invalid_request');
+  host.state.revokeDevice(host.state.authenticate(reader)!.deviceId, () => {});
+  assert.equal((await call('self/update', input, reader)).status, 401); assert.equal(fetches, 0); assert.deepEqual(dsh.seen, []);
+  const answer = { from: '0.8.16', to: version, step: 'install', result: { changed: true, application: 'restart-required', restartReason: 'no-hmr' } };
+  dsh.answers.set(method, () => {
+    const [change] = host.state.listPhoneChanges();
+    assert.deepEqual([change?.deviceId, change?.method, change?.target, change?.label], [host.state.authenticate(owner)!.deviceId, method, SELF_BUNDLE, { title: 'DSH Anywhere' }]);
+    writeFileSync(join(profileDir, 'pnpm-lock.yaml'), `lockfileVersion: '9.0'\n\npackages:\n\n  '${SELF_BUNDLE}@${version}':\n    resolution: {integrity: ${integrity}}\n`);
+    return answer;
+  });
+  assert.deepEqual((await (await call('self/update', input)).json()).result, { ok: true, value: { ...answer, verified: true } });
+  const receipt = (await (await call('self/status', {})).json()).result.value;
+  assert.deepEqual([receipt.application, receipt.verified], ['restart-required', true]);
+  // Only this companion's own package, and DSH's real argument shape (registry is a string).
+  assert.deepEqual(dsh.calls.map(c => c.method), ['pluginManager/registries', method]);
+  assert.deepEqual(dsh.calls[1]!.args, { name: SELF_BUNDLE, version, options: { registry: 'https://registry.npmjs.org/', requestId } });
+  assert.equal(fetches, 1);
+});
+
+test('a phone revoked while DSH installs gets no result, and the companion writes and sends nothing more for it', async t => {
+  const integrity = 'sha512-' + 'A'.repeat(86) + '==', version = '0.8.17';
+  const { dsh, base, owner, host, profileDir } = await setup(t, false, async () => Response.json({ name: SELF_BUNDLE, version, dist: { integrity } }));
+  const escaped: unknown[] = [], onError = (e: unknown) => escaped.push(e);
+  process.on('unhandledRejection', onError); t.after(() => process.off('unhandledRejection', onError));
+  dsh.answers.set('pluginManager/updateBundle', () => {
+    host.state.revokeDevice(host.state.authenticate(owner)!.deviceId, () => {});
+    writeFileSync(join(profileDir, 'pnpm-lock.yaml'), `lockfileVersion: '9.0'\n\npackages:\n\n  '${SELF_BUNDLE}@${version}':\n    resolution: {integrity: ${integrity}}\n`);
+    return { from: '0.8.16', to: version, step: 'install', result: { changed: true, application: 'applied' } };
+  });
+  const res = await fetch(`${base}/dsh/companion/self/update`, { method: 'POST', headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'r', method: 'self/update', payload: { args: { version, integrity, requestId: 'synthetic-5678' } } }) });
+  assert.ok(res.status === 401 || res.status === 403, String(res.status));
+  assert.equal((await res.text()).includes('"ok":true'), false);
+  const receipt = JSON.parse((await import('node:fs')).readFileSync(join(host.config.statePath, '..', 'self-update.json'), 'utf8'));
+  // Every write for the operation first checks the phone that asked: the receipt stays as it was before DSH was asked.
+  assert.deepEqual([receipt.requestId, receipt.phase, receipt.application, receipt.verified], ['synthetic-5678', 'started', undefined, undefined]);
+  await new Promise(r => setTimeout(r, 50));
+  assert.deepEqual(escaped, []);
+});
+
+test('the relay sends its own bundle only to DSH\'s default registries, and only while the computer overrides none', async t => {
+  const { dsh, base, owner, profileDir } = await setup(t);
+  const caps = await fetch(`${base}/v1/capabilities`, { headers: { authorization: `Bearer ${owner}` } });
+  assert.equal((await caps.json()).capabilities.selfUpdate, undefined);
+  const call = (method: string, args: Record<string, unknown>) => fetch(`${base}/dsh/api/pluginManager/${method}`, { method: 'POST', headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'r', method: `pluginManager/${method}`, payload: { args } }) });
+  const name = SELF_BUNDLE, spec = name + '@0.8.17', evil = 'https://evil.example/';
+  // registry is a string or null in DSH's schema (typert.remote-client.js:439-443); { url } objects, null and foreign URLs are refused.
+  for (const options of [{ registry: evil }, { registry: { url: 'https://registry.npmjs.org/' } }, { spec }, { registry: null }]) assert.equal((await call('updateBundle', { name, version: '0.8.17', options })).status, 403);
+  for (const args of [{ spec, options: { registry: evil } }, { spec: name + '@latest' }, { spec: 'https://evil.example/x.tgz', options: { expected: { name } } }]) assert.equal((await call('installBundle', args)).status, 403);
+  assert.deepEqual(dsh.seen, []);
+  for (const registry of ['https://registry.npmjs.org', 'https://registry.npmjs.org/', 'https://registry.npmmirror.com/']) assert.equal((await call('updateBundle', { name, version: '0.8.17', options: { registry } })).status, 200);
+  assert.equal((await call('updateBundle', { name, version: '0.8.17' })).status, 200);
+  assert.equal((await call('installBundle', { spec })).status, 200);
+  assert.deepEqual(dsh.calls.filter(c => c.method !== 'pluginManager/registries').map(c => c.method), [...Array(4).fill('pluginManager/updateBundle'), 'pluginManager/installBundle']);
+  // A scope registry for @jt-wang, or a registry DSH does not use by default, keeps the phone's update from DSH.
+  const before = dsh.calls.length;
+  writeFileSync(join(profileDir, '.npmrc'), '@jt-wang:registry=https://mirror.example/\n');
+  assert.equal((await call('updateBundle', { name, version: '0.8.17', options: { registry: 'https://registry.npmjs.org/' } })).status, 403);
+  rmSync(join(profileDir, '.npmrc'));
+  dsh.answers.set('pluginManager/registries', () => ({ registry: null, fallbackRegistries: ['https://mirror.example/'], resolved: 'https://registry.npmjs.org/' }));
+  assert.equal((await call('updateBundle', { name, version: '0.8.17', options: { registry: 'https://registry.npmjs.org/' } })).status, 403);
+  assert.deepEqual(dsh.calls.slice(before).map(c => c.method), ['pluginManager/registries', 'pluginManager/registries']);
+  const other = (options: object) => call('updateBundle', { name: '@example/other', version: '1.0.1', options });
+  const updates = () => dsh.calls.filter(c => c.method === 'pluginManager/updateBundle' && c.args.name === '@example/other').length;
+  for (const options of [{ registry: evil }, { spec }, { spec: null }, { registry: { url: evil } }]) assert.equal((await other(options)).status, 403);
+  assert.equal(updates(), 0);
+  for (const registry of ['https://mirror.example', 'https://registry.npmjs.org/', null, undefined]) assert.equal((await other({ registry })).status, 200);
+  dsh.answers.set('pluginManager/registries', () => ({ registry: 'https://primary.example/', resolved: null, fallbackRegistries: [] }));
+  assert.equal((await other({ registry: 'https://primary.example' })).status, 200);
+  dsh.answers.set('pluginManager/registries', () => { throw new Error('unavailable'); });
+  assert.equal((await other({ registry: 'https://primary.example' })).status, 403);
+  assert.equal(updates(), 5);
+});
 
 test('presented files use the event coordinates, including on a read-only phone', async t => {
   const { dsh, base, pair } = await setup(t);
@@ -147,6 +289,29 @@ test('only the owner\'s phone, only with its token in the header, only the API',
   assert.equal(dsh.seen.length, 0);
 });
 
+test('a full-grant phone cannot reach any Desktop admin handler', async t => {
+  const { host, base, owner, dsh } = await setup(t);
+  const routes = createMobileAdminRoutes({ state: host.state, configPath: join(host.state.path, 'unused'), dshVersion: 'synthetic', transport: 'direct' });
+  const devices = host.state.listDevices();
+  for (const route of routes) for (const method of route.methods) await t.test(`${method} ${route.path}`, async () => {
+    const res = await fetch(`${base}/dsh${route.path}`, { method, headers: { authorization: `Bearer ${owner}` } });
+    assert.equal(res.status, 403);
+  });
+  assert.deepEqual(dsh.seen, [], 'no sign-in or admin request reached the upstream');
+  assert.deepEqual(host.state.listDevices(), devices);
+});
+
+test('a full-grant phone cannot relay Desktop admin namespace variants', async t => {
+  const { dsh, post, owner } = await setup(t);
+  for (const path of ['/api/dsh-anywhere', '/api/dsh-anywhere./pair', '/api/dsh-anywhere-x/status', '/api/DSH-ANYWHERE-x/status']) await t.test(path, async () => {
+    assert.equal((await post(path, owner)).status, 403);
+  });
+  assert.deepEqual(dsh.seen, [], 'no sign-in or admin request reached the upstream');
+  const res = await post('/api/session/list', owner);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { echoed: ENVELOPE, path: '/api/session/list' });
+});
+
 // The computer's Settings page lists which phone changed which DSH setting or plugin (client/index.js), named as DSH
 // Desktop names them: a plugin's own title (its locale files, DSH's meta.title), a provider's display name.
 test('a change DSH made is kept with the phone\'s name and DSH\'s own names for it, never its values', async t => {
@@ -221,16 +386,17 @@ test('a phone turning DSH Anywhere itself off is kept before DSH answers, even w
 // settings), closing the companion's state before the answer comes back. Keeping the change then fails; that must stay
 // inside the companion, because an unhandled rejection makes DSH exit its whole host (DSH Desktop 0.2.2-rc.5 crash
 // report "database is not open at HostState.recordPhoneChange", companion 0.8.6).
-test('a change answered after DSH stopped the companion reaches the phone and never escapes as an error', async t => {
+test('a change answered after the grant store closes is withheld without an uncaught error', async t => {
   const { dsh, host, base, owner } = await setup(t);
   const escaped: unknown[] = [];
   const onError = (error: unknown) => { escaped.push(error); };
   process.on('unhandledRejection', onError); process.on('uncaughtException', onError);
   t.after(() => { process.off('unhandledRejection', onError); process.off('uncaughtException', onError); });
   dsh.answers.set('pluginManager/installBundle', () => { host.state.close(); return { changed: true, application: 'applied' }; });
-  const res = await fetch(`${base}/dsh/api/pluginManager/installBundle`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${owner}` }, body: JSON.stringify({ type: 'client-request', rpcId: 'r', method: 'pluginManager/installBundle', payload: { args: { options: { expected: { name: '@jt-wang/dsh-anywhere' } } } } }) });
-  assert.equal(res.status, 200);
-  assert.equal((await res.json() as { result: { ok: boolean } }).result.ok, true, 'the phone still gets DSH\'s answer');
+  const res = await fetch(`${base}/dsh/api/pluginManager/installBundle`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${owner}` }, body: JSON.stringify({ type: 'client-request', rpcId: 'r', method: 'pluginManager/installBundle', payload: { args: { spec: '@jt-wang/dsh-anywhere@0.8.17', options: { expected: { name: '@jt-wang/dsh-anywhere' } } } } }) });
+  assert.equal(res.status, 403);
+  assert.equal(dsh.calls.find(c => c.method !== 'pluginManager/registries')?.method, 'pluginManager/installBundle', 'the grant store really closed during the install');
+  assert.equal(await res.text(), '');
   await new Promise(resolve => setTimeout(resolve, 200));
   assert.deepEqual(escaped, [], 'nothing escapes the companion to DSH');
 });
@@ -256,6 +422,92 @@ test('the socket is relayed both ways with DSH\'s cookie; the token may ride its
     refused.on('error', () => {}); t.after(() => refused.terminate());
     assert.equal(await new Promise<number>(resolve => refused.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0))), status);
   }
+});
+
+// Direct listener: Tailcat shares this listener but its transport is not exercised live here.
+test('a fresh upstream cookie does not authorize a retry for a downgraded device', async t => {
+  const { host, owner, dsh, post } = await setup(t);
+  await (await post('/api/session/list', owner)).text(); dsh.rotate();
+  const id = host.state.authenticate(owner)!.deviceId;
+  dsh.server.prependListener('request', req => {
+    if (req.url?.startsWith('/?token=')) {
+      const other = new HostState(host.state.path);
+      try { other.replaceDeviceGrants(id, { readWorkspaceIds: ['*'], executeWorkspaceIds: [] }); } finally { other.close(); }
+    }
+  });
+  const phone = await post('/api/session/list', owner);
+  assert.equal(phone.status, 403); assert.equal(await phone.text(), '');
+  assert.equal(dsh.logins(), 2);
+  assert.equal(dsh.seen.filter(s => s.path === '/api/session/list').length, 2, 'only warmup and the rejected attempt reached DSH');
+});
+
+test('revoking a partially uploaded relay POST refuses it before DSH receives it', async t => {
+  const { host, base, owner, dsh } = await setup(t);
+  const uploaded = Promise.withResolvers<void>();
+  host.server.once('request', req => req.once('data', () => uploaded.resolve()));
+  const phone = request(`${base}/dsh/api/session/list`, { method: 'POST', headers: { authorization: `Bearer ${owner}` } });
+  const response = once(phone, 'response');
+  try {
+    phone.write('{'); await uploaded.promise;
+    host.state.revokeDevice(host.state.authenticate(owner)!.deviceId, () => {});
+    const [res] = await response;
+    assert.equal(res.statusCode, 403);
+    const body = []; for await (const chunk of res) body.push(chunk);
+    assert.equal(Buffer.concat(body).length, 0);
+    assert.deepEqual(dsh.seen, []);
+  } finally { phone.destroy(); }
+});
+
+for (const change of ['revoke', 'downgrade', 'external downgrade', 'reader loses wildcard']) test(`waiting HTTP relay closes upstream after ${change}`, async t => {
+  const { host, owner, dsh, post, pair } = await setup(t);
+  await (await post('/api/session/list', owner)).text(); // cache the upstream cookie
+  const reader = change === 'reader loses wildcard';
+  const token = reader ? pair({ readWorkspaceIds: ['*'], executeWorkspaceIds: [] }) : owner;
+  dsh.server.removeAllListeners('request');
+  const received = once(dsh.server, 'request');
+  const phone = post(reader ? '/api/settings/describe' : '/api/session/list', token);
+  const [, upstream] = await received;
+  const closed = once(upstream, 'close', { signal: AbortSignal.timeout(1500) });
+  const id = host.state.authenticate(token)!.deviceId;
+  const state = change === 'external downgrade' ? new HostState(host.state.path) : host.state;
+  try {
+    if (change === 'revoke') state.revokeDevice(id, () => {});
+    else state.replaceDeviceGrants(id, { readWorkspaceIds: [reader ? 'alpha' : '*'], executeWorkspaceIds: [] });
+    await closed;
+    const res = await phone; assert.equal(res.status, 403); assert.equal(await res.text(), '');
+  } finally { upstream.destroy(); if (state !== host.state) state.close(); }
+});
+
+for (const change of ['downgrade', 'revoke', 'external downgrade']) test(`owner TLS mux terminates both ends after ${change}`, async t => {
+  const { host, dsh, base, owner, ca, servername } = await setup(t, true);
+  const sockets = [0, 1].map(() => new WebSocket(`${base.replace('https', 'wss')}/dsh/api/remote.mux?dshm_key=${owner}`, { ca, servername }));
+  try {
+    await Promise.all(sockets.map(ws => once(ws, 'open')));
+    for (const ws of sockets) { const echoed = once(ws, 'message'); ws.send('before'); await echoed; }
+    const device = host.state.authenticate(owner)!;
+    const state = change === 'external downgrade' ? new HostState(host.state.path) : host.state;
+    try {
+      if (change === 'revoke') state.revokeDevice(device.deviceId, () => {});
+      else state.replaceDeviceGrants(device.deviceId, { readWorkspaceIds: ['*'], executeWorkspaceIds: [] });
+    } finally { if (state !== host.state) state.close(); }
+    if (change !== 'external downgrade') for (const ws of sockets) ws.send('after');
+    await waitFor(() => sockets.every(ws => ws.readyState === WebSocket.CLOSED) && dsh.clients.size === 0, 1500);
+    for (const ws of sockets) ws.send('after close');
+    assert.deepEqual(dsh.frames, ['before', 'before']);
+  } finally { for (const ws of sockets) ws.terminate(); }
+});
+
+test('downgrade while the upstream WebSocket handshake is in progress prevents a phone upgrade', async t => {
+  const { host, dsh, base, owner, ca, servername } = await setup(t, true);
+  const device = host.state.authenticate(owner)!;
+  let checked = false, opened = false;
+  dsh.server.prependOnceListener('upgrade', () => { host.state.replaceDeviceGrants(device.deviceId, { readWorkspaceIds: ['*'], executeWorkspaceIds: [] }); checked = true; });
+  const ws = new WebSocket(`${base.replace('https', 'wss')}/dsh/api/remote.mux?dshm_key=${owner}`, { ca, servername });
+  ws.on('open', () => { opened = true; }); ws.on('error', () => {});
+  try {
+    await waitFor(() => checked && ws.readyState === WebSocket.CLOSED && dsh.clients.size === 0, 1500);
+    assert.equal(opened, false);
+  } finally { ws.terminate(); }
 });
 
 test('generated modules: the owner\'s phone gets the root key and a call\'s package', async t => {

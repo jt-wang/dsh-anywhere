@@ -97,13 +97,17 @@ export async function registryChecks({ runtime, loader, directories, runRoot, pr
     assert.equal((await baseline()).items.length, 3);
     const { HostState } = await import(pathToFileURL(path.join(projectRoot, 'host', 'dist', 'state.js')).href);
     admin = new HostState(config.statePath);
-    for (const row of sessions) admin.rememberMobileSession(row.sessionId);
+    for (const row of sessions) admin.rememberMobileSession(row.sessionId, () => {});
     const offer = admin.createPairing({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] });
     const call = (suffix, token, body, prefix = '/v1') => new Promise((resolve, reject) => {
       const req = request(new URL(`http://127.0.0.1:${options.port}${prefix}${suffix}`), { method: body === undefined ? 'GET' : 'POST', agent: false, headers: { Connection: 'close', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) } }, res => {
         const chunks = [];
         res.on('data', chunk => chunks.push(chunk));
-        res.once('end', () => { try { resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }); } catch (error) { reject(error); } });
+        res.once('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          try { resolve({ status: res.statusCode, body: raw ? JSON.parse(raw) : null, raw }); }
+          catch (error) { reject(new Error(`Invalid JSON (${res.statusCode} ${prefix}${suffix}): ${raw.slice(0, 200)}`)); }
+        });
       });
       req.once('error', reject);
       req.setTimeout(5000, () => req.destroy(new Error('Owned canary HTTP request timed out')));
@@ -168,7 +172,7 @@ export async function registryChecks({ runtime, loader, directories, runRoot, pr
     const { subagentChecks } = await import('./subagent-checks.mjs');
     const children = rc2Family(runtime.version) ? { checks: ["subagent-http-registry-skipped"], limitations: [`registry-mode subagent HTTP coverage skipped on ${runtime.version} after a fresh follow blocked in ctx.on; real subagent behavior is covered by the full canary`] } : await subagentChecks(runtime, loader, projectRoot, directories.workspace, async (parentId, count, hiddenChildId) => {
       // Exercise the actual profile-insert plugin's fresh ctx.get live services.
-      admin.rememberMobileSession(parentId);
+      admin.rememberMobileSession(parentId, () => {});
       // The list and the opened chat each catch up with a child's end a moment after its run settles (a slower
       // machine sees it): read both every 250 ms for up to 5 s (at most 42 of the device's 120 requests a minute)
       // until both show the expected count, then assert what they say.

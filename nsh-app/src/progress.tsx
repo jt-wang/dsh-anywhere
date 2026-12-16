@@ -1,7 +1,7 @@
 // The Progress page beside the chat list: a card per project (a DSH working folder) with what needs you, what is done
 // for you to check and how many jobs work or wait; a project's page lists its jobs by state. A job is a chat's turns on
 // one piece of work (host/src/progress.ts). Read only: answering and stopping happen in the chat a job opens.
-import { cleanup, effect, locale, Scroll, signal, Text, untracked, View } from 'nsh'
+import { cleanup, effect, locale, Scroll, signal, Text, untracked, View, type JSX } from 'nsh'
 import { Switch } from 'nsh/base'
 import { appActive, dsh, pollForeground, trying } from './state.ts'
 import { ago, language, S } from './strings.ts'
@@ -51,17 +51,22 @@ export const refreshProgress = () => untracked(() => reload?.())
 
 /** The header's switch between the chat list and Progress, with how many jobs need you. */
 export function HomeTabs(props: { tab: () => 'chats' | 'progress'; onTab: (t: 'chats' | 'progress') => void }) {
-  const tab = (id: 'chats' | 'progress', label: () => string) => (
-    <View role="tab" testID={`tab-${id}`} accessibilityState={{ selected: props.tab() === id }}
-      accessibilityLabel={id === 'progress' && needsYou() ? `${label()}, ${S.progress.needYou(needsYou())}` : label()} onPress={() => props.onTab(id)}
-      class={`h-[34px] px-[14px] rounded-[9px] flex-row items-center gap-[6px] ${props.tab() === id ? 'bg-background shadow-sm' : 'active:opacity-70'}`}>
-      <Text class={`text-[19px] tracking-[-0.5px] ${props.tab() === id ? 'text-foreground font-medium' : 'text-muted-foreground'}`}>{label()}</Text>
-      <If when={id === 'progress' && needsYou() > 0}>
-        <View class="min-w-[18px] h-[18px] px-[5px] rounded-full bg-secondary items-center justify-center"><Text class="text-muted-foreground text-[11px] font-semibold tabular-nums">{String(needsYou())}</Text></View>
-      </If>
-    </View>
-  )
-  return <View role="tablist" class="flex-row rounded-[12px] bg-secondary p-[3px] self-start">{tab('chats', () => S.chats)}{tab('progress', () => S.progress.tab)}</View>
+  return <TextTabs tab={props.tab} onTab={props.onTab} items={[
+    { id: 'chats', testID: 'tab-chats', label: () => S.chats },
+    { id: 'progress', testID: 'tab-progress', label: () => S.progress.tab,
+      accessibilityLabel: () => needsYou() ? `${S.progress.tab}, ${S.progress.needYou(needsYou())}` : S.progress.tab,
+      badge: () => <If when={needsYou() > 0}><View class="min-w-[18px] h-[18px] px-[5px] rounded-full bg-secondary items-center justify-center"><Text class="text-muted-foreground text-[11px] font-semibold tabular-nums">{String(needsYou())}</Text></View></If> },
+  ]} />
+}
+
+export function TextTabs<T extends string>(props: { tab: () => T; onTab: (t: T) => void; items: { id: T; testID: string; label: () => string; accessibilityLabel?: () => string; badge?: () => JSX.Element }[] }) {
+  return <View role="tablist" class="flex-row rounded-[12px] bg-secondary p-[3px] self-start">{props.items.map(item =>
+    <View role="tab" testID={item.testID} accessibilityState={{ selected: props.tab() === item.id }}
+      accessibilityLabel={item.accessibilityLabel?.() ?? item.label()} onPress={() => props.onTab(item.id)}
+      class={`h-[34px] px-[14px] rounded-[9px] flex-row items-center gap-[6px] ${props.tab() === item.id ? 'bg-background shadow-sm' : 'active:opacity-70'}`}>
+      <Text class={`text-[19px] tracking-[-0.5px] ${props.tab() === item.id ? 'text-foreground font-medium' : 'text-muted-foreground'}`}>{item.label()}</Text>
+      {item.badge?.()}
+    </View>)}</View>
 }
 
 function Centered(props: { text: string; retry?: () => void }) {

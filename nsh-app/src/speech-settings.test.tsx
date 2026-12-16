@@ -1,5 +1,56 @@
 import { expect, open, test } from 'nsh/test'
 
+test('low space blocks preparation until the next computer storage check', async () => {
+  const app = await open('./fixtures/speech-settings.tsx', { host: { params: { space: 'low' } } })
+  await app.waitFor('text:Downloads go to ~/example-models'); await app.waitFor('text:Free on that disk: 0.5 GB')
+  expect(app.texts()).toContain('Free up space on this disk and check again.')
+  try { await app.press('id:speech-prepare-local') } catch {}
+  expect(app.texts().join('\n').includes('speech/prepare:')).toBe(false)
+  await app.press('id:speech-storage-check-local'); await app.waitFor('text:Free on that disk: 1.0 GB')
+  await app.press('id:speech-prepare-local'); await app.waitFor('text:Downloading… 120.0 / 241.4 MB')
+  expect(app.texts().join('\n')).toContain('speech/prepare:{"providerId":"local"}')
+})
+
+test('a missing storage call leaves downloads available', async () => {
+  const app = await open('./fixtures/speech-settings.tsx', { host: { params: { space: 'unknown' } } })
+  await app.waitFor('text:Free space unknown'); await app.press('id:speech-prepare-local'); await app.waitFor('id:speech-cancel-local')
+})
+
+test('configured models only need 2 MB on the download disk, or nothing when voice detection is configured too', async () => {
+  const start = (space: string) => open('./fixtures/speech-settings.tsx', { host: { params: { space } } })
+  const app = await start('vad')
+  await app.waitFor('text:Model folder: /models (set on the computer; the model isn’t downloaded)')
+  expect(app.texts()).toContain('Downloads go to /downloads')
+  expect(app.texts()).toContain('Only the voice detection model needs downloading (2 MB).')
+  expect(app.enabled('id:speech-prepare-local')).toBe(false)
+  await app.press('id:speech-storage-check-local'); await app.waitUntil(() => app.enabled('id:speech-prepare-local'))
+  await app.press('id:speech-prepare-local'); await app.waitFor('id:speech-cancel-local')
+  const both = await start('configured'); await both.waitFor('text:Nothing needs downloading.')
+  expect(both.enabled('id:speech-prepare-local')).toBe(true)
+  expect(both.shows('id:speech-storage-check-local')).toBe(false)
+})
+
+test('a single-source HTTP failure names the source and offers the other; storage failure says what to fix instead', async () => {
+  const app = await open('./fixtures/speech-settings.tsx', { locale: 'zh-CN', host: {} })
+  await app.press('id:speech-source-local'); await app.press('id:action-speech-source-local-0'); await app.press('id:speech-prepare-local')
+  await app.waitFor('text:来源：Hugging Face（huggingface.co）')
+  await app.host.send('fixture.failed', { reason: 'http', status: 503, source: 'https://huggingface.co' })
+  await app.waitFor('text:下载服务返回 HTTP 503。请稍后重试，或换用其他下载源。'); expect(app.texts()).toContain('尝试国内镜像（hf-mirror.com）')
+  expect(app.texts().includes('Synthetic untranslated message')).toBe(false)
+  await app.host.send('fixture.failed', { reason: 'network', source: 'https://huggingface.co' })
+  await app.waitFor('text:无法连接下载服务。请确认电脑能访问下载源，必要时设置代理后重试。')
+  await app.press('id:speech-other-local'); await app.waitFor('text:来源：国内镜像（hf-mirror.com）')
+  expect(app.texts().join('\n')).toContain('"downloadSource":"https://hf-mirror.com"')
+  await app.host.send('fixture.failed', { reason: 'storage', source: 'https://hf-mirror.com' })
+  await app.waitFor('text:无法保存模型。请在电脑上腾出磁盘空间，或检查模型文件夹的写入权限。'); expect(app.shows('id:speech-other-local')).toBe(false)
+})
+
+test('a view-only phone can read space but cannot prepare', async () => {
+  const app = await open('./fixtures/speech-settings.tsx', { host: { params: { viewOnly: true } } })
+  await app.waitFor('text:Free on that disk: 1.0 GB'); try { await app.press('id:speech-prepare-local') } catch {}
+  expect(app.texts().join('\n').includes('speech/prepare:')).toBe(false)
+})
+
 test('speech settings selects host language, prepares from selected source, and cancels with authoritative state', async () => {
   const app = await open('./fixtures/speech-settings.tsx')
   await app.waitFor('id:speech-language-local')

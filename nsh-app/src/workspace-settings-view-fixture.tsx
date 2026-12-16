@@ -13,7 +13,13 @@ const items = [
   { workspaceId: 'empty', path: '/synthetic/empty', title: 'Empty workspace', sessionIds: [] },
 ]
 const chats = [['old', 1], ['new', 9], ['archive', 12], ['pin', 2], ['nested', 7], ['loose', 4]] as const
-globalThis.fetch = (async (_url, init) => {
+globalThis.fetch = (async (url, init) => {
+  // An owner phone: the companion's /v1/capabilities says this phone may change the computer (capabilities.control),
+  // which the app reads before it lists chats. The offline case keeps failing there, as a computer out of reach does.
+  if (String(url).endsWith('/v1/capabilities')) {
+    if (!network()) throw new Error('no answer')
+    return new Response(JSON.stringify({ capabilities: { control: true } }))
+  }
   const frame = JSON.parse(String(init?.body)); calls.set(`${calls()} ${frame.method}`.trim())
   if (frame.method !== 'session/list' && frame.method !== 'session/search') throw new Error('Fixture forbids remote writes')
   return new Response(JSON.stringify({ result: { ok: true, value: { items: frame.method === 'session/search' ? [] : chats.map(([sessionId, updatedAt]) => ({ sessionId, updatedAt, projections: { values: { title: `Chat ${sessionId}` } } })) } } }))

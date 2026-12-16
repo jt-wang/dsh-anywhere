@@ -25,7 +25,7 @@ async function setup(t: any, scopeGate?: () => Promise<void>) {
   const host = await startHostServer({ adapter, ...(scopeGate ? { workspaceSource: { kind: 'explicit' as const, async list() { await scopeGate(); return [{ id: 'w', name: 'Synthetic', path: join(root, 'workspace') }]; }, archivedSessionIds: () => new Set<string>() } } : {}), config: { bind: '127.0.0.1', port: 0, allowInsecureLoopback: true, hostName: 'Synthetic', statePath: join(root, 'state.sqlite'), workspaces: [{ id: 'w', name: 'Synthetic', path: join(root, 'workspace') }] } });
   t.after(async () => { await host.close(); await rm(root, { recursive: true, force: true }); });
   const { baseUrl } = await host.start();
-  const pair = (execute = true) => host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['w'], executeWorkspaceIds: execute ? ['w'] : [] }).pairingToken, 'Synthetic phone');
+  const pair = (execute = true) => host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['w'], executeWorkspaceIds: execute ? ['w'] : [] }).pairingToken, 'Synthetic phone', () => {});
   const request = (path: string, token?: string, body?: unknown, headers = {}) => fetch(baseUrl + '/v1' + path, { method: body === undefined ? 'GET' : 'POST', headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return { host, pair, request, calls, snapshot, adapter, baseUrl, root };
 }
@@ -172,7 +172,7 @@ test('external HostState revocation cleans private staging on the next access', 
   adapter.phoneCapabilities = () => ({ steer: true, queue: true, rename: true, models: true, questions: false, attachments: true }); adapter.upload = async () => { throw new Error('local pick only'); };
   const device = pair();
   const response = await fetch(baseUrl + '/v1/sessions/chat/uploads', { method: 'POST', headers: { Authorization: 'Bearer ' + device.deviceToken, 'Content-Type': 'text/plain' }, body: 'synthetic' }); assert.equal(response.status, 201);
-  const admin = new HostState(host.config.statePath); try { admin.revokeDevice(device.deviceId); } finally { admin.close(); }
+  const admin = new HostState(host.config.statePath); try { admin.revokeDevice(device.deviceId, () => {}); } finally { admin.close(); }
   assert.equal((await request('/sessions/chat', device.deviceToken)).status, 401);
   assert.deepEqual(await readdir(join(root, 'mobile-uploads')), []);
 });
@@ -183,7 +183,7 @@ test('periodic sweep removes staging after an independent admin revokes the devi
   adapter.phoneCapabilities = () => ({ steer: true, queue: true, rename: true, models: true, questions: false, attachments: true }); adapter.upload = async () => { throw new Error('local pick only'); };
   const device = pair();
   const response = await fetch(baseUrl + '/v1/sessions/chat/uploads', { method: 'POST', headers: { Authorization: 'Bearer ' + device.deviceToken, 'Content-Type': 'text/plain' }, body: 'synthetic' }); assert.equal(response.status, 201);
-  const admin = new HostState(host.config.statePath); try { admin.revokeDevice(device.deviceId); } finally { admin.close(); }
+  const admin = new HostState(host.config.statePath); try { admin.revokeDevice(device.deviceId, () => {}); } finally { admin.close(); }
   t.mock.timers.tick(30_000);
   const directory = join(root, 'mobile-uploads'), deadline = Date.now() + 5000;
   while ((await readdir(directory)).length) { assert.ok(Date.now() < deadline); await new Promise(r => setImmediate(r)); }

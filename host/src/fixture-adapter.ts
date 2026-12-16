@@ -1,5 +1,6 @@
 import { HostError } from './errors.ts';
-import type { HostAdapter, HostSession, HostSnapshot, Preset } from './types.ts';
+import type { Check, HostAdapter, HostSession, HostSnapshot, Preset } from './types.ts';
+import type { PromptOptions } from './phone.ts';
 
 /** All content is synthetic. This adapter has no DSH, model or network dependency. */
 export const FIXTURE = Object.freeze({
@@ -121,18 +122,19 @@ export class FixtureAdapter implements HostAdapter {
       signal.removeEventListener('abort', notify); wake = () => {};
     }
   }
-  async createSession(input: { workspaceId: string; presetId?: string; requestId: string }, signal: AbortSignal, expectedWorkspaceId: string): Promise<{ sessionId: string }> {
+  async createSession(input: { workspaceId: string; presetId?: string; requestId: string }, signal: AbortSignal, expectedWorkspaceId: string, check: Check): Promise<{ sessionId: string }> {
     this.check(signal);
     if (!this.workspaceIds.has(input.workspaceId) || input.workspaceId !== expectedWorkspaceId) throw new HostError('not_found');
     if (input.presetId !== undefined && input.presetId !== 'fixture') throw new HostError('invalid_request');
     if (!/^[0-9a-f-]{36}$/i.test(input.requestId)) throw new HostError('invalid_request');
     const sessionId = `demo-${input.requestId.toLowerCase()}`;
     if (!this.sessions.has(sessionId)) {
+      check();
       this.sessions.set(sessionId, { session: { id: sessionId, title: FIXTURE.createdSessionTitle, workspaceId: input.workspaceId, updatedAt: this.epoch + ++this.tick, running: false }, messages: [], cursor: -1, hasMore: false, activity: 'idle' });
     }
     return { sessionId };
   }
-  async prompt(sessionId: string, text: string, requestId: string, signal: AbortSignal, expectedWorkspaceId: string): Promise<void> {
+  async prompt(sessionId: string, text: string, requestId: string, signal: AbortSignal, expectedWorkspaceId: string, _options: PromptOptions | undefined, check: Check): Promise<void> {
     this.check(signal);
     const current = this.current(sessionId);
     if (current.session.workspaceId !== expectedWorkspaceId) throw new HostError('not_found');
@@ -141,7 +143,7 @@ export class FixtureAdapter implements HostAdapter {
     const previous = this.requests.get(key);
     if (previous !== undefined) { if (previous !== text) throw new HostError('conflict'); return; }
     if (this.tasks.has(sessionId)) throw new HostError('conflict');
-    this.requests.set(key, text);
+    check(); this.requests.set(key, text);
     current.messages.push({ id: `demo-user-${requestId}`, role: 'user', text, createdAt: this.epoch + ++this.tick, requestId });
     current.session.updatedAt = this.epoch + this.tick;
     current.session.running = true; current.activity = 'running'; current.cursor++;
@@ -156,13 +158,13 @@ export class FixtureAdapter implements HostAdapter {
     this.tasks.set(sessionId, timer);
     this.publish(sessionId);
   }
-  async cancel(sessionId: string, signal: AbortSignal, expectedCursor: number, expectedWorkspaceId: string): Promise<void> {
+  async cancel(sessionId: string, signal: AbortSignal, expectedCursor: number, expectedWorkspaceId: string, check: Check): Promise<void> {
     this.check(signal);
     const current = this.current(sessionId);
     if (current.session.workspaceId !== expectedWorkspaceId) throw new HostError('not_found');
     if (!Number.isSafeInteger(expectedCursor) || expectedCursor < -1) throw new HostError('invalid_request');
     if (!current.session.running || current.cursor !== expectedCursor) throw new HostError('conflict');
-    const timer = this.tasks.get(sessionId); if (timer) clearTimeout(timer);
+    check(); const timer = this.tasks.get(sessionId); if (timer) clearTimeout(timer);
     this.tasks.delete(sessionId);
     current.session.running = false; current.activity = 'idle'; current.cursor++;
     this.publish(sessionId);

@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="channel_updates">App updates</string>
+    <string name="update_available">DSH Anywhere %1$s is available</string>
+    <string name="update_available_internal">DSH Anywhere internal test build %1$s is available</string>
+    <string name="update_open_body">Tap to view the update.</string>
+    <string name="update_ready">DSH Anywhere %1$s downloaded</string>
+    <string name="update_ready_internal">DSH Anywhere internal test build %1$s downloaded</string>
+    <string name="update_install_body">Tap to install.</string>
     <string name="done">Done</string>
-    <string name="app_label">DSH</string>
+    <string name="app_label">DSH Anywhere</string>
     <string name="channel_answers">Answers ready</string>
     <string name="channel_decisions">Agent needs a decision</string>
     <string name="channel_watching">Watching work in progress</string>

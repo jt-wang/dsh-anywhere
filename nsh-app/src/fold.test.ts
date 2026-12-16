@@ -70,7 +70,7 @@ test('presented events with empty or all-invalid files do not create a row', () 
 })
 
 test('only the markerless sample treats the durable answer as the turn end', () => {
-  const f = new Fold(true), p = ev('deliverables/presented', { turn: 1, callId: 'p', files: [{ path: '/sample.png' }] })
+  const f = new Fold({ sample: true }), p = ev('deliverables/presented', { turn: 1, callId: 'p', files: [{ path: '/sample.png' }] })
   f.apply(call('p', 'present', {})); f.apply(p)
   expect(f.rows().map(r => r.kind)).toEqual(['process'])
   f.apply(assistant('answer', 'Done')); f.apply(user('next', 'Next'))
@@ -226,6 +226,19 @@ test('the chat knows its model: the next selection, else the last one used', () 
   expect(fold.model).toEqual({ provider: 'deepseek', model: 'v4-pro', reasoningEffort: 'high' })
   fold.apply(snapshot([], { projections: { values: { modelSelection: { lastUsed: { provider: 'deepseek', model: 'v4-flash' } } } } }))
   expect(fold.model).toEqual({ provider: 'deepseek', model: 'v4-flash' })
+})
+
+test('the snapshot model projection overrides history and only valid live selections update it', () => {
+  const next = { provider: 'sample', model: 'pro' }
+  const selected = { provider: 'sample', model: 'flash', reasoningEffort: 'low' }
+  const projections = { values: { modelSelection: { next, lastUsed: null } } }
+  const fold = new Fold()
+  fold.apply(snapshot([ev('model/selection', { provider: 'sample', model: 'historical' })], { projections }))
+  expect(fold.model).toEqual(next)
+  fold.apply(ev('model/selection', selected))
+  expect(fold.model).toEqual(selected)
+  fold.apply(ev('model/selection', { provider: 'sample' }))
+  expect(fold.model).toEqual(selected)
 })
 
 test('a message\'s photos and files are shown with it; a message of only a photo still shows', () => {

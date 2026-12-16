@@ -54,6 +54,10 @@ export function findModel(catalog: Catalog, s: Selection | undefined): Model | u
   return s ? catalog.groups.find((g) => g.id === s.provider)?.models.find((m) => m.id === s.model) : undefined
 }
 
+export function modelName(catalog: Catalog | undefined, selection: Selection): string {
+  return (catalog && findModel(catalog, selection)?.name) ?? selection.model
+}
+
 /** "DeepSeek V4 Pro (High)": the model's name and, for a model that thinks, its depth (the default when unset). */
 export function modelLabel(catalog: Catalog, selection: Selection | undefined): string {
   const s = selection ?? catalog.default

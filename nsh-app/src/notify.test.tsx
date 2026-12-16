@@ -18,13 +18,14 @@ async function start(running: { build: boolean; notes: boolean }, active = true,
       'notify.request': { granted: true }, 'notify.permission': { granted: true },
     } },
     network: {
+      'GET http://127.0.0.1:40001/v1/capabilities': { body: { capabilities: { control: true } } },
       [`POST ${ORIGIN}/api/session/list`]: () => ({ body: listOf([chat('build', 'Fix the build', running.build, 2_000), chat('notes', 'Release notes', running.notes, 1_000)]) }),
       // The chat that opens reads its own projections: which chat is open.
       [`POST ${ORIGIN}/api/session/projections`]: (req) => { read.push(JSON.parse(req.body ?? '{}').payload.args.request.sessionId); return { status: 500, body: '' } },
     },
   })
   await app.clock.runFor(100)
-  await app.waitFor('text:Fix the build')
+  if (active) await app.waitFor('text:Fix the build') // the list does not load behind a background notification watch
   return app
 }
 const calls = (app: Awaited<ReturnType<typeof start>>, name: string) => app.host.calls().filter((c) => c.name === name).map((c) => c.data)
@@ -140,7 +141,7 @@ test('a tapped notification opens its chat from any page', async () => {
 test('a notification that started the app opens its chat', async () => {
   const app = await open('../App.tsx', {
     host: { params: { open: 'notes' }, handlers: { 'link.state': paired, 'app.state': { active: true }, 'notify.clear': null, 'notify.watch': null } },
-    network: { [`POST ${ORIGIN}/api/session/list`]: { body: listOf([chat('notes', 'Release notes', false, 1_000)]) } },
+    network: { 'GET http://127.0.0.1:40001/v1/capabilities': { body: { capabilities: { control: true } } }, [`POST ${ORIGIN}/api/session/list`]: { body: listOf([chat('notes', 'Release notes', false, 1_000)]) } },
   })
   await app.waitFor('id:composer')
 })

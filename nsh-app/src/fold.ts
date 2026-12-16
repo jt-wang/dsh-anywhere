@@ -1,8 +1,8 @@
 // DSH's session/follow stream folded into what DSH Desktop draws: the person's messages, the agent's
 // answers, and a turn process for each run of thinking and tool calls. Frame shapes are DSH 0.2.1's
 // (inspected in the companion's dsh-adapter and in sorsama/deepseek-harness-mobile's DTOs).
-// Tool arguments become a title through stepTitle and, while a call runs, its detail through live.ts; tool output never
-// reaches a row.
+// Tool arguments become a title through stepTitle and, while a call runs, its detail through live.ts. Only structured
+// Dodo results (session cards and note changes) reach the chat rows.
 import { presentUserText } from '../../host/src/message-presentation.ts'
 import { reasoningText, stepTitle, type StepKind, type StepStatus } from '../../host/src/step-presentation.ts'
 import { fieldsSoFar, reasoningDetail, toolDetail } from './live.ts'
@@ -10,13 +10,14 @@ import { selectionOf, type Selection } from './models.ts'
 import { inboxOf, splice, type Inbox } from './queue.ts'
 import { S, stringsFor, type Strings } from './strings.ts'
 import { catalogAdd, catalogOf, type Subagent } from './subagents.ts'
+import { inboxReport, noteChange, sessionCards, type InboxReport, type Card, type NoteChange } from './dodo.ts'
 
 /** One of the agent's to-dos (the `todos` projection; todo/write replaces the whole list). */
 export interface Todo { content: string; status: 'pending' | 'in_progress' | 'completed' }
 export function todosOf(v: unknown): Todo[] {
   return (Array.isArray(v) ? v : []).flatMap((t) => typeof obj(t)?.content === 'string' ? [{ content: obj(t)!.content, status: ['in_progress', 'completed'].includes(obj(t)!.status) ? obj(t)!.status : 'pending' } as Todo] : [])
 }
-export interface Step { callId: string; tool: string; title: string; kind: StepKind; status: StepStatus; at: number }
+export interface Step { callId: string; tool: string; title: string; kind: StepKind; status: StepStatus; at: number; cards?: Card[]; change?: NoteChange }
 /** A tool call as the trajectory lists it: a step, and when it settled. */
 export interface Call extends Step { endedAt?: number }
 /** The tool calls of one turn, by the turn number DSH writes on each call. */
@@ -24,7 +25,7 @@ export interface Turn { id: string; turn: number | undefined; calls: Call[] }
 export interface PresentedFile { seq: number; index: number; path: string; description?: string }
 export type Row =
   | { kind: 'presented'; id: string; turn?: number; files: PresentedFile[]; at: number }
-  | { kind: 'user'; id: string; text: string; attachments: Attached[]; at: number; rpcId?: string }
+  | { kind: 'user'; id: string; text: string; attachments: Attached[]; at: number; rpcId?: string; report?: InboxReport }
   | { kind: 'notice'; id: string; text: string; at: number; source?: 'retry'; rpcId?: string }
   | { kind: 'assistant'; id: string; text: string; at: number; streaming: boolean }
   | { kind: 'process'; id: string; steps: Step[]; entries: Entry[]; at: number; startedAt?: number; endedAt?: number; unsuccessful?: boolean }
@@ -42,7 +43,7 @@ interface TurnMarker { type: 'turn'; seq: number; startedAt?: number; endedAt?: 
 type Item = TurnMarker
   | { type: 'delivery'; turn: number; files: PresentedFile[]; at: number }
   | { type: 'end'; turn?: number }
-  | { type: 'user'; id: string; text: string; attachments: Attached[]; at: number; rpcId?: string }
+  | { type: 'user'; id: string; text: string; attachments: Attached[]; at: number; rpcId?: string; report?: InboxReport }
   | { type: 'notice' | 'assistant' | 'thought'; id: string; text: string; at: number; source?: 'retry'; rpcId?: string }
   | { type: 'step'; step: Step; turn?: number; endedAt?: number }
   | { type: 'command'; id: string; line: string; state: CommandState; text: string; at: number }
@@ -78,7 +79,7 @@ export function headline(row: Extract<Row, { kind: 'process' }>, turnRunning: bo
 export function finishedTitle(row: Extract<Row, { kind: 'process' }>, t: Strings = S): string {
   if (row.startedAt === undefined || row.endedAt === undefined || row.unsuccessful) return doneTitle(row.steps, t)
   const elapsed = t.elapsed(row.endedAt - row.startedAt)
-  return row.steps.length ? `${doneTitle(row.steps, t)} · ${elapsed}` : t.thoughtFor(elapsed)
+  return row.steps.length ? `${doneTitle(row.steps, t)} ${elapsed}` : t.thoughtFor(elapsed)
 }
 
 export type Activity = 'thinking' | 'read' | 'readImage' | 'write' | 'search' | 'edit' | 'commands' | 'code' | 'webSearch' | 'webFetch' | 'subagents' | 'plan' | 'questions' | 'tools'
@@ -101,10 +102,10 @@ export function activity(tool: string): ToolActivity {
 }
 /** What the running turn is on now: a tool call the model is still writing (`preparing`) and the detail that keeps changing. */
 export interface LiveLine { preparing?: ToolActivity; detail: string }
-/** A running process's title, as Desktop's: what it does, a dot, what it is on. */
+/** A running process's title: what it does and what it is working on. */
 export function liveText(line: LiveLine, label: ProcessLabel, t: Strings = S): string {
   const head = line.preparing ? t.prepare[line.preparing] : t.process[label]
-  return line.detail ? `${head} · ${line.detail}` : head
+  return line.detail ? `${head} ${line.detail}` : head
 }
 
 /** A finished process's title, as Desktop's: its three activities with the most calls (ties by first call); the rest are in the open process. */
@@ -139,7 +140,7 @@ function callDetail(name: string, args: unknown): string {
 }
 
 export class Fold {
-  constructor(private readonly sample = false) {}
+  constructor(private readonly mode: { sample?: boolean; dodo?: boolean } = {}) {}
   title = ''
   running = false
   /** The step the running turn is on: what DSH sends in step 1 started the turn. */
@@ -190,7 +191,11 @@ export class Fold {
     this.list = todosOf(values?.todos); this.todosLeft = false; this.todosTouched = false
     this.subagents = catalogOf(values?.subagentCatalog)
     if (typeof title === 'string') this.title = title
-    for (const r of Array.isArray(f.records) ? f.records : []) this.event(obj(obj(r)?.event))
+    for (const r of Array.isArray(f.records) ? f.records : []) {
+      const event = obj(obj(r)?.event)
+      // modelSelection already reflects these records, including request/header.
+      if (event?.type !== 'model/selection') this.event(event)
+    }
     const baseline = obj(f.assistantStream)
     this.revision = typeof baseline?.revision === 'number' ? baseline.revision : 0
     const active = obj(baseline?.activeAttempt)
@@ -241,6 +246,7 @@ export class Fold {
       }
       case 'todo/write': this.list = todosOf(data?.todos); this.todosLeft = false; this.todosTouched = true; return
       case 'session/title': if (typeof data?.title === 'string') this.title = data.title; return
+      case 'model/selection': this.model = selectionOf(data) ?? this.model; return
       // A command typed on the phone or the Desktop: logged as it starts, settled with its result.
       case 'command/run':
         if (typeof data?.commandId === 'string' && typeof data.name === 'string') {
@@ -262,7 +268,7 @@ export class Fold {
         return
     }
     if (e.type === 'tool/result') {
-      const m = obj(data?.message); if (typeof m?.toolCallId === 'string') this.settle((s) => s.callId === m.toolCallId, m.isError === true ? 'failed' : 'completed', at)
+      const m = obj(data?.message); if (typeof m?.toolCallId === 'string') this.settle((s) => s.callId === m.toolCallId, m.isError === true ? 'failed' : 'completed', at, this.mode.dodo && !m.isError ? m.content : undefined)
     }
     if (e.type === 'assistant/message' || e.type === 'assistant/attempt') {
       const id = obj(data?.message)?.id
@@ -295,7 +301,10 @@ export class Fold {
       if (shown.kind !== 'context' && typeof source?.kind === 'string' && !PERSON.has(source.kind)) return this.step > 1 ? [] : [{ type: 'notice', id: data.id, text: triggerTitle(source), at }]
       if (shown.kind === 'context' || (!shown.text && !attachments.length)) return []
       if (shown.kind === 'agent_event') return [{ type: 'notice', id: data.id, text: shown.text, at }]
-      return [{ type: 'user', id: data.id, text: shown.text, attachments, at, ...(typeof source?.rpcId === 'string' ? { rpcId: source.rpcId } : {}) }]
+      const incoming = typeof source?.rpcId === 'string' && source.rpcId.startsWith('dodo-inbox-') ? inboxReport(shown.text) : undefined
+      const report = incoming && (incoming.category || this.mode.dodo) ? incoming : undefined
+      if (report?.entries?.length === 0) return []
+      return [{ type: 'user', id: data.id, text: report ? '' : shown.text, ...(report ? { report } : {}), attachments, at, ...(typeof source?.rpcId === 'string' ? { rpcId: source.rpcId } : {}) }]
     }
     if (type === 'assistant/message') {
       const m = obj(data?.message); if (typeof m?.id !== 'string') return []
@@ -316,8 +325,12 @@ export class Fold {
     else this.nodes.push(node)
   }
 
-  private settle(match: (s: Step) => boolean, status: StepStatus, at: number): void {
-    for (const n of this.nodes) for (const it of n.items) if (it.type === 'step' && it.step.status === 'in_progress' && match(it.step)) { it.step = { ...it.step, status }; it.endedAt = at }
+  private settle(match: (s: Step) => boolean, status: StepStatus, at: number, content?: unknown): void {
+    for (const n of this.nodes) for (const it of n.items) if (it.type === 'step' && it.step.status === 'in_progress' && match(it.step)) {
+      const text = textOf(content), cards = text && sessionCards(it.step.tool, text)
+      const change = status === 'completed' && it.step.tool === 'memory_write' ? noteChange(text) : undefined
+      it.step = { ...it.step, status, ...(cards && cards.length ? { cards } : {}), ...(change ? { change } : {}) }; it.endedAt = at
+    }
   }
 
   /** Every tool call in the chat's loaded history, turn by turn, as Desktop's Trajectory lists them. */
@@ -401,7 +414,7 @@ export class Fold {
       return group
     }
     for (const n of this.nodes) for (const it of n.items) {
-      if (it.type === 'turn') { if (this.sample && !marker) finishFiles(); delivery = undefined; files.clear(); flush(); marker = it; groups = 0 }
+      if (it.type === 'turn') { if (this.mode.sample && !marker) finishFiles(); delivery = undefined; files.clear(); flush(); marker = it; groups = 0 }
       else if (it.type === 'delivery') { delivery ??= it; for (const file of it.files) files.set(file.path, file) }
       else if (it.type === 'end') { if (it.turn === undefined || it.turn === delivery?.turn) finishFiles() }
       else if (it.type === 'step') { const g = groupFor(it.step.callId, it.step.at); g.steps.push(it.step); g.entries.push({ kind: 'step', id: `step:${it.step.callId}`, step: it.step }) }
@@ -412,7 +425,7 @@ export class Fold {
       else if (it.type === 'assistant') speech.push({ kind: 'assistant', id: this.keys.get(it.id) ?? it.id, text: it.text, at: it.at, streaming: false })
       else if (it.type === 'command') { flush(); out.push({ kind: 'command', id: it.id, line: it.line, state: it.state, text: it.text, at: it.at }) }
       else if (it.type === 'failure') { flush(); const { type, ...row } = it; out.push({ kind: type, ...row }) }
-      else { if (this.sample && it.type === 'user' && !marker) finishFiles(); flush(); out.push(it.type === 'user' ? { kind: 'user', id: it.id, text: it.text, attachments: it.attachments, at: it.at, ...(it.rpcId ? { rpcId: it.rpcId } : {}) } : { kind: it.type, id: it.id, text: it.text, at: it.at, ...(it.source === 'retry' ? { source: 'retry' as const, ...(it.rpcId ? { rpcId: it.rpcId } : {}) } : {}) }) }
+      else { if (this.mode.sample && it.type === 'user' && !marker) finishFiles(); flush(); out.push(it.type === 'user' ? { kind: 'user', id: it.id, text: it.text, attachments: it.attachments, at: it.at, ...(it.rpcId ? { rpcId: it.rpcId } : {}), ...(it.report ? { report: it.report } : {}) } : { kind: it.type, id: it.id, text: it.text, at: it.at, ...(it.source === 'retry' ? { source: 'retry' as const, ...(it.rpcId ? { rpcId: it.rpcId } : {}) } : {}) }) }
     }
     const thought = this.attempt ?? this.pendingThought
     if (thought?.thinking.size) {
@@ -422,10 +435,17 @@ export class Fold {
     }
     flush()
     // Sample histories without turn markers close on their final durable answer, never on a tool call.
-    if (this.sample && !marker && !this.running && out.at(-1)?.kind === 'assistant') finishFiles()
+    if (this.mode.sample && !marker && !this.running && out.at(-1)?.kind === 'assistant') finishFiles()
     const live = this.attempt ? [...this.attempt.blocks.entries()].sort((x, y) => x[0] - y[0]).map(([, t]) => t).join('') : ''
     if (this.attempt && live) out.push({ kind: 'assistant', id: `live:${this.attempt.id}`, text: live, at: this.attempt.at, streaming: true })
-    return out
+    // Adjacent deliveries of the same structured category share one disclosure, in every chat.
+    return out.reduce<Row[]>((rows, row) => {
+      const last = rows.at(-1)
+      if (row.kind === 'user' && row.report?.category && last?.kind === 'user' && last.report?.category === row.report.category)
+        rows[rows.length - 1] = { ...last, report: { ...last.report, count: last.report.count + row.report.count, groups: [...last.report.groups, ...row.report.groups], entries: [...last.report.entries!, ...row.report.entries!] } }
+      else rows.push(row)
+      return rows
+    }, [])
   }
 }
 

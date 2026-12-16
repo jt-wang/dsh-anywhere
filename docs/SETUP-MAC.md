@@ -21,7 +21,7 @@ The package is `@jt-wang/dsh-anywhere` on npm; always write the `@jt-wang/` scop
 or it is the one from npm (`@deepseek-ai/dsh`, which refuses the `desktop` profile with "managed
 exclusively by the Electron application"), run the app's launcher
 `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"` instead. DSH checks the supported versions
-(`0.2.0-rc.2`, every 0.2.1 or 0.2.3 release or pre-release, every 0.2.2 release candidate or release, and every
+(`0.2.0-rc.2`, every 0.2.1, 0.2.3 or 0.3.0 release or pre-release, every 0.2.2 release candidate or release, and every
 later version below 1.0.0) while installing.
 
 DSH loads the new bundle; on its first start the companion creates its private Tailcat configuration in

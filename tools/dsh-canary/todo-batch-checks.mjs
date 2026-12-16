@@ -26,7 +26,7 @@ export async function batchTodos(ctx, abort) {
   for (const { header } of records) {
     const live = ctx.sessions.get(header.id);
     if (live !== undefined) { out.set(header.id, { todos: ctx.sessionProjections.snapshot(live, ['todos']).values?.todos, source: 'live' }); continue; }
-    const cached = cache?.cachedSnapshot(header, ['todos']);
+    const cached = typeof cache?.cachedSnapshot === 'function' ? cache.cachedSnapshot(header, ['todos']) : undefined;
     const todos = (await ctx.sessionController.projections({ sessionId: header.id }, abort))?.values?.todos;
     out.set(header.id, { todos, source: 'projections', cache: cached === undefined ? 'none' : JSON.stringify(cached.values?.todos) === JSON.stringify(todos) ? 'agrees' : 'differs' });
   }

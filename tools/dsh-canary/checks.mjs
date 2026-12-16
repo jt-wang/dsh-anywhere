@@ -119,7 +119,7 @@ export async function coldChecks(runtime, sessionId) {
   assert.ok(row);
   assert.equal(row.agentAvailable, false);
   const snapshot = await opening(ctx.sessionController, sessionId);
-  if (['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'].includes(runtime.version)) {
+  if (['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.3.0-alpha.1', '0.3.0-rc.3'].includes(runtime.version)) {
     const metadata = snapshot.projections?.values.sessionListMetadata;
     assert.equal(metadata?.blank, false);
     assert.ok(Number.isSafeInteger(metadata.lastPromptAt) && metadata.lastPromptAt > 0);
@@ -148,7 +148,7 @@ export async function adapterChecks(runtime, module, workspace, coldSessionId) {
     assert.ok(listed.some(session => session.id === coldSessionId && session.workspaceId === workspace.id));
     const cold = await adapter.snapshot(coldSessionId, signal());
     assert.ok(cold.messages.some(message => message.text === ANSWERS.live));
-    if (['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'].includes(runtime.version)) {
+    if (['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.3.0-alpha.1', '0.3.0-rc.3'].includes(runtime.version)) {
       assert.equal(cold.session.blank, false);
     }
     const coldAbort = new AbortController();
@@ -157,15 +157,17 @@ export async function adapterChecks(runtime, module, workspace, coldSessionId) {
     assert.equal(ctx.agents.get(coldSessionId), undefined, 'Mobile cold snapshot/watch must not promote');
     assert.equal(deterministic.calls, 0);
     const requestId = randomUUID();
-    const created = await adapter.createSession({ workspaceId: workspace.id, requestId }, signal(), workspace.id);
-    const repeated = await adapter.createSession({ workspaceId: workspace.id, requestId }, signal(), workspace.id);
+    // The canary process is the workspace owner; it holds no mobile grant to check.
+    const owner = () => {};
+    const created = await adapter.createSession({ workspaceId: workspace.id, requestId }, signal(), workspace.id, owner);
+    const repeated = await adapter.createSession({ workspaceId: workspace.id, requestId }, signal(), workspace.id, owner);
     assert.equal(repeated.sessionId, created.sessionId);
     const watchAbort = new AbortController();
     const watcher = adapter.watch(created.sessionId, watchAbort.signal)[Symbol.asyncIterator]();
     try {
       assert.equal((await watcher.next()).value.session.id, created.sessionId);
       const promptId = randomUUID();
-      await adapter.prompt(created.sessionId, PROMPTS.mobile, promptId, signal(), workspace.id);
+      await adapter.prompt(created.sessionId, PROMPTS.mobile, promptId, signal(), workspace.id, undefined, owner);
       await waitStarted(deterministic, 'mobile');
       let provisional;
       do { provisional = (await watcher.next()).value; }
@@ -185,11 +187,11 @@ export async function adapterChecks(runtime, module, workspace, coldSessionId) {
       reconnectAbort.abort(); await reconnect.return();
       assert.deepEqual(replacement.messages, after.messages);
 
-      await adapter.prompt(created.sessionId, PROMPTS.mobileCancel, randomUUID(), signal(), workspace.id);
+      await adapter.prompt(created.sessionId, PROMPTS.mobileCancel, randomUUID(), signal(), workspace.id, undefined, owner);
       await waitStarted(deterministic, 'mobileCancel');
       const cancelling = await adapter.snapshot(created.sessionId, signal());
       assert.equal(cancelling.session.running, true);
-      await adapter.cancel(created.sessionId, signal(), cancelling.cursor, workspace.id);
+      await adapter.cancel(created.sessionId, signal(), cancelling.cursor, workspace.id, owner);
       await ctx.agents.get(created.sessionId).whenIdle();
       assert.ok(deterministic.aborted.includes('mobileCancel'));
       const cancelled = await adapter.snapshot(created.sessionId, signal());

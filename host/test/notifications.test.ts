@@ -10,7 +10,7 @@ import type { NotificationSource, NotificationEvidence } from '../src/notificati
 async function fixture(t: any) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-notifications-'));
   const state = new HostState(join(dir, 'state.sqlite'));
-  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic phone');
+  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic phone', () => {});
   let listener: (id: string, event: NotificationSource) => void = () => {};
   let proof: NotificationEvidence = { sessionId: 'chat', workspaceId: 'alpha', cursor: -1, pending: false, completed: [] };
   let listed: { id: string; workspaceId: string; running?: boolean }[] = [{ id: 'chat', workspaceId: 'alpha' }];
@@ -21,7 +21,7 @@ async function fixture(t: any) {
   };
   const feed = new NotificationFeed(state, source);
   await feed.start();
-  feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] });
+  feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {});
   const head = (await feed.page(device.deviceId)).nextCursor;
   t.after(async () => { await feed.close(); state.close(); rmSync(dir, { recursive: true, force: true }); });
   async function event(seq: number, type: string, options: Partial<NotificationSource> = {}, id = 'chat') {
@@ -117,7 +117,7 @@ test('a new invalid source during reconciliation prevents a false ready publicat
 for (const failure of ['excluded', 'not_found', 'invalid', 'budget'] as const) test(`lazy idle recovery retries ${failure} and does not abandon unprobed peers`, async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const dir = mkdtempSync(join(tmpdir(), 'dsh-lazy-retry-')); const state = new HostState(join(dir, 'state.sqlite'));
-  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic');
+  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic', () => {});
   const sessions = Array.from({ length: 10 }, (_, i) => ({ id: 'idle-' + i, workspaceId: 'alpha', running: false }));
   const calls = new Map<string, number>(); let pass = 0;
   const source = {
@@ -130,7 +130,7 @@ for (const failure of ['excluded', 'not_found', 'invalid', 'budget'] as const) t
     },
   };
   const feed = new NotificationFeed(state, source); t.after(async () => { await feed.close(); state.close(); rmSync(dir, { recursive: true, force: true }); });
-  await feed.start(); feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }); await feed.idle();
+  await feed.start(); feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {}); await feed.idle();
   for (pass = 1; pass <= 5; pass++) { t.mock.timers.tick(60000); await feed.idle(); }
   const page = await feed.page(device.deviceId);
   assert.equal(page.pending.length, 10, 'failed, excluded and unprobed IDs must remain recoverable');
@@ -140,7 +140,7 @@ for (const failure of ['excluded', 'not_found', 'invalid', 'budget'] as const) t
 test('an exhausted lazy pass retains every unprobed ID for a later fair pass', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const dir = mkdtempSync(join(tmpdir(), 'dsh-lazy-timeout-')); const state = new HostState(join(dir, 'state.sqlite'));
-  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic');
+  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic', () => {});
   let first = true;
   const source = { subscribe() { return () => {}; }, async list() { return Array.from({ length: 10 }, (_, i) => ({ id: 'idle-' + i, workspaceId: 'alpha' })); },
     async evidence(id: string, signal: AbortSignal): Promise<NotificationEvidence> {
@@ -148,7 +148,7 @@ test('an exhausted lazy pass retains every unprobed ID for a later fair pass', a
       return { sessionId: id, workspaceId: 'alpha', cursor: -1, pending: true, completed: [] };
     } };
   const feed = new NotificationFeed(state, source, 25); t.after(async () => { await feed.close(); state.close(); rmSync(dir, { recursive: true, force: true }); });
-  await feed.start(); feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }); await feed.idle();
+  await feed.start(); feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {}); await feed.idle();
   t.mock.timers.tick(60000); await new Promise(r => setTimeout(r, 40)); await feed.idle();
   for (let pass = 0; pass < 5; pass++) { t.mock.timers.tick(60000); await feed.idle(); }
   assert.equal((await feed.page(device.deviceId)).pending.length, 10);
@@ -160,8 +160,8 @@ test('lazy probes rotate fairly past a persistently broken first session', async
   f.source.evidence = async () => { throw new Error('synthetic broken session'); };
   f.listed([{ id: 'chat', workspaceId: 'alpha' }, { id: 'new-idle', workspaceId: 'alpha' }]);
   // Reactivation must rebuild from the authoritative list, including new idle IDs.
-  f.feed.putSettings(f.device.deviceId, { expectedRevision: 1, enabled: false, projects: [], chats: [] });
-  f.feed.putSettings(f.device.deviceId, { expectedRevision: 2, enabled: true, projects: [], chats: [] }); await f.feed.idle();
+  f.feed.putSettings(f.device.deviceId, { expectedRevision: 1, enabled: false, projects: [], chats: [] }, () => {});
+  f.feed.putSettings(f.device.deviceId, { expectedRevision: 2, enabled: true, projects: [], chats: [] }, () => {}); await f.feed.idle();
   const evidence = f.source as unknown as { evidence(id: string): Promise<NotificationEvidence> };
   evidence.evidence = async id => { if (id === 'chat') throw new Error('synthetic broken session'); return { ...f.proof, sessionId: id, pending: true }; };
   for (let pass = 0; pass < 5; pass++) { t.mock.timers.tick(60000); await f.feed.idle(); }
@@ -175,10 +175,10 @@ test('disable during a held baseline cannot overwrite the next opt-in recovery c
   let calls = 0;
   f.source.evidence = async () => { if (++calls === 1) { enter(); await held; return { ...f.proof, pending: true }; } return { ...f.proof, pending: false }; };
   f.listed([{ id: 'chat', workspaceId: 'alpha', running: true }]);
-  f.feed.putSettings(f.device.deviceId, { expectedRevision: 1, enabled: false, projects: [], chats: [] });
-  f.feed.putSettings(f.device.deviceId, { expectedRevision: 2, enabled: true, projects: [], chats: [] }); await entered;
-  f.feed.putSettings(f.device.deviceId, { expectedRevision: 3, enabled: false, projects: [], chats: [] });
-  f.feed.putSettings(f.device.deviceId, { expectedRevision: 4, enabled: true, projects: [], chats: [] });
+  f.feed.putSettings(f.device.deviceId, { expectedRevision: 1, enabled: false, projects: [], chats: [] }, () => {});
+  f.feed.putSettings(f.device.deviceId, { expectedRevision: 2, enabled: true, projects: [], chats: [] }, () => {}); await entered;
+  f.feed.putSettings(f.device.deviceId, { expectedRevision: 3, enabled: false, projects: [], chats: [] }, () => {});
+  f.feed.putSettings(f.device.deviceId, { expectedRevision: 4, enabled: true, projects: [], chats: [] }, () => {});
   const head = (await f.feed.page(f.device.deviceId)).nextCursor;
   release(); await f.feed.idle();
   const page = await f.feed.page(f.device.deviceId, head);
@@ -189,11 +189,11 @@ test('disable during a held baseline cannot overwrite the next opt-in recovery c
 test('zero-to-one opt-in rebaselines new pending created while monitoring was off', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] }); const f = await fixture(t); await f.feed.idle();
   t.mock.timers.tick(60000); await f.feed.idle();
-  f.feed.putSettings(f.device.deviceId, { expectedRevision: 1, enabled: false, projects: [], chats: [] });
+  f.feed.putSettings(f.device.deviceId, { expectedRevision: 1, enabled: false, projects: [], chats: [] }, () => {});
   f.proof.pending = true; f.listed([{ id: 'chat', workspaceId: 'alpha' }, { id: 'during-off', workspaceId: 'alpha' }]);
   const evidence = f.source as unknown as { evidence(id: string): Promise<NotificationEvidence> };
   evidence.evidence = async id => ({ ...f.proof, sessionId: id });
-  f.feed.putSettings(f.device.deviceId, { expectedRevision: 2, enabled: true, projects: [], chats: [] });
+  f.feed.putSettings(f.device.deviceId, { expectedRevision: 2, enabled: true, projects: [], chats: [] }, () => {});
   assert.equal(f.feed.coverage, 'initializing'); await f.feed.idle();
   for (let pass = 0; pass < 5; pass++) { t.mock.timers.tick(60000); await f.feed.idle(); }
   assert.deepEqual((await f.feed.page(f.device.deviceId)).pending.map(p => p.sessionId).sort(), ['chat', 'during-off']);
@@ -201,21 +201,21 @@ test('zero-to-one opt-in rebaselines new pending created while monitoring was of
 
 test('zero enabled devices do no baseline IO; first opt-in initializes in background and leaves idle history lazy', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-notifications-lazy-')); const state = new HostState(join(dir, 'state.sqlite'));
-  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic');
+  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic', () => {});
   let lists = 0, opens = 0;
   const source = { subscribe() { return () => {}; }, async list() { lists++; return Array.from({ length: 600 }, (_, i) => ({ id: 'idle-' + i, workspaceId: 'alpha', running: false })); }, async evidence(id: string) { opens++; return { sessionId: id, workspaceId: 'alpha', cursor: 100, pending: false, completed: [] }; } };
   const feed = new NotificationFeed(state, source); t.after(async () => { await feed.close(); state.close(); rmSync(dir, { recursive: true, force: true }); });
   await feed.start(); assert.equal(lists, 0); assert.equal(opens, 0);
-  feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] });
+  feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {});
   assert.equal(feed.coverage, 'initializing'); await feed.idle(); assert.equal(feed.coverage, 'ready'); assert.equal(lists, 1); assert.equal(opens, 0);
 });
 
 test('enabled startup returns before a blocked baseline and its global budget degrades coverage', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-notifications-budget-')); const state = new HostState(join(dir, 'state.sqlite'));
-  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic');
+  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic', () => {});
   let entered = false;
   const source = { subscribe() { return () => {}; }, async list() { return [{ id: 'running', workspaceId: 'alpha', running: true }]; }, async evidence(_id: string, signal: AbortSignal) { entered = true; return await new Promise<NotificationEvidence>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })); } };
-  const seed = new NotificationFeed(state, source); seed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] });
+  const seed = new NotificationFeed(state, source); seed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {});
   const feed = new NotificationFeed(state, source, 25); t.after(async () => { await feed.close(); state.close(); rmSync(dir, { recursive: true, force: true }); });
   await feed.start(); assert.equal(feed.coverage, 'initializing');
   await new Promise(r => setTimeout(r, 40)); await feed.idle(); assert.equal(entered, true); assert.equal(feed.coverage, 'degraded');
@@ -326,9 +326,9 @@ test('current mapping, policy and retention prune safely, gaps reset instead of 
   f.proof.completed = [{ turn: 1, sourceSeq: 2 }]; await f.event(2, 'turn/end', { turn: 1, completed: true });
   assert.equal(f.feed.coverage, 'degraded'); assert.equal((await f.feed.page(f.device.deviceId, f.head)).resetRequired, true);
   const j = f.state.readNotificationState<any>('device:' + f.device.deviceId); j.items = [{ sequence: 0, occurredAt: Date.now() - 8 * 86400000 }];
-  f.state.writeNotificationState('device:' + f.device.deviceId, j); await f.feed.page(f.device.deviceId);
+  f.state.writeNotificationState('device:' + f.device.deviceId, j, () => {}); await f.feed.page(f.device.deviceId);
   assert.equal(f.state.readNotificationState<any>('device:' + f.device.deviceId).items.length, 0);
-  assert.throws(() => f.feed.putSettings(f.device.deviceId, { expectedRevision: 1, enabled: true, projects: Array.from({ length: 101 }, (_, i) => ({ workspaceId: 'p' + i, enabled: true })), chats: [] }), { code: 'invalid_request' });
+  assert.throws(() => f.feed.putSettings(f.device.deviceId, { expectedRevision: 1, enabled: true, projects: Array.from({ length: 101 }, (_, i) => ({ workspaceId: 'p' + i, enabled: true })), chats: [] }, () => {}), { code: 'invalid_request' });
 });
 
 test('rate overflow resets head while preserving authoritative attention recovery', async t => {
@@ -339,7 +339,7 @@ test('rate overflow resets head while preserving authoritative attention recover
 
 test('pruned cursor resets without a stuck hasMore or backfill storm', async t => {
   const f = await fixture(t); f.proof.completed = [{ turn: 1, sourceSeq: 0 }]; await f.event(0, 'turn/end', { turn: 1, completed: true });
-  const j = f.state.readNotificationState<any>('device:' + f.device.deviceId); j.items[0].occurredAt = Date.now() - 8 * 86400000; f.state.writeNotificationState('device:' + f.device.deviceId, j);
+  const j = f.state.readNotificationState<any>('device:' + f.device.deviceId); j.items[0].occurredAt = Date.now() - 8 * 86400000; f.state.writeNotificationState('device:' + f.device.deviceId, j, () => {});
   const page = await f.feed.page(f.device.deviceId, f.head);
   assert.equal(page.resetRequired, true); assert.equal(page.hasMore, false); assert.equal(page.items.length, 0);
 });
@@ -421,7 +421,7 @@ test('disable cancels a held live proof and persists a safe degraded reason acro
   const entered = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
   f.source.evidence = async () => { entered.resolve(); await gate.promise; return { ...f.proof, valid: true, completed: [{ turn: 1, sourceSeq: 1 }] }; };
   const live = f.event(1, 'turn/end', { turn: 1, completed: true }); await entered.promise;
-  f.feed.putSettings(f.device.deviceId, { expectedRevision: 1, enabled: false, projects: [], chats: [] }); gate.resolve(); await live;
+  f.feed.putSettings(f.device.deviceId, { expectedRevision: 1, enabled: false, projects: [], chats: [] }, () => {}); gate.resolve(); await live;
   assert.equal(f.state.readNotificationState<any>('producer').chat, undefined);
   assert.equal(f.state.readNotificationState<any>('device:' + f.device.deviceId).items.length, 0);
   assert.equal(f.state.readNotificationState<any>('diagnostics').lastReason, 'proof_invalid');
@@ -431,7 +431,7 @@ test('missing cursor has no completion backlog; narrowed grants hide retained en
   const f = await fixture(t); f.proof.completed = [{ turn: 1, sourceSeq: 0 }];
   await f.event(0, 'turn/end', { turn: 1, completed: true });
   assert.equal((await f.feed.page(f.device.deviceId)).items.length, 0);
-  const second = f.state.consumePairing(f.state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Other synthetic phone');
+  const second = f.state.consumePairing(f.state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Other synthetic phone', () => {});
   await assert.rejects(f.feed.page(second.deviceId, f.head), { code: 'invalid_request' });
   await assert.rejects(f.feed.page(f.device.deviceId, f.head.slice(0, -2) + 'AA'), { code: 'invalid_request' });
   f.state.replaceDeviceGrants(f.device.deviceId, { readWorkspaceIds: [], executeWorkspaceIds: [] });
@@ -443,7 +443,7 @@ test('close aborts a read in flight: the signal the source was given is aborted'
   const dir = mkdtempSync(join(tmpdir(), 'dsh-notifications-'));
   const state = new HostState(join(dir, 'state.sqlite'));
   t.after(() => { state.close(); rmSync(dir, { recursive: true, force: true }); });
-  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic phone');
+  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic phone', () => {});
   let given: AbortSignal | undefined;
   const feed = new NotificationFeed(state, {
     subscribe() { return () => {}; },
@@ -451,7 +451,7 @@ test('close aborts a read in flight: the signal the source was given is aborted'
     list(signal: AbortSignal) { given = signal; return new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })); },
   });
   await feed.start();
-  feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] });
+  feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {});
   while (!given) await new Promise(r => setImmediate(r));
   await feed.close();
   assert.equal(given.aborted, true);

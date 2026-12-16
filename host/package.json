@@ -1,6 +1,6 @@
 {
   "name": "dsh-anywhere-host",
-  "version": "0.8.16",
+  "version": "0.8.27",
   "description": "Native mobile companion host plugin for an existing DeepSeek Harness runtime",
   "private": true,
   "type": "module",
@@ -51,7 +51,7 @@
     "build": "tsc -p tsconfig.json && node ../tools/build-host.mjs",
     "demo": "node dist/demo.js",
     "pretest": "npm run build",
-    "test": "node --test --test-timeout=120000 test/*.test.ts",
+    "test": "tsc -p tsconfig.check-types.json && node --test --test-timeout=120000 test/*.test.ts",
     "test:phone-canary": "node test/phone-real-canary.mjs",
     "check": "npm test"
   },
@@ -67,6 +67,11 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "mdast-util-from-markdown": "2.0.2",
+    "mdast-util-gfm": "3.1.0",
+    "mdast-util-math": "3.0.0",
+    "micromark-extension-gfm": "3.0.0",
+    "micromark-extension-math": "3.1.0",
     "ws": "8.22.0"
   },
   "dsh": {

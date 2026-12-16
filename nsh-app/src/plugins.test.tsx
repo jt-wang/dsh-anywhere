@@ -1,9 +1,66 @@
 // Settings › Plugins on your computer (src/plugins.tsx): DSH Desktop's plugins, changed from the phone.
 import { expect, open, test, type App } from 'nsh/test'
+import { computerDsh, ORIGIN, SELF, VOICE } from './fixtures/computer-dsh.ts'
 
 const start = (params: Record<string, unknown> = {}, locale = 'en-US') => open('./fixtures/plugins/App.tsx', { locale, host: { params, handlers: { 'fixture.rpc': null } } })
 // What the page asked the computer to change: its reads (the list, versions, settings) are not changes.
 const writes = (app: App) => app.host.posts().filter(p => p.name === 'fixture.rpc').map(p => (p.data as { name: string }).name).filter(n => n.startsWith('pluginManager/') && !/\/list/.test(n))
+
+async function linked(options: Parameters<typeof computerDsh>[0], auto?: boolean) {
+  const fake = computerDsh({ selfVersion: '0.8.17', pluginUpdates: 1, ...options })
+  const app = await open('./fixtures/connected/App.tsx', { locale: 'en-US', network: fake.network, storage: { prefs: JSON.stringify({ autoUpdatePlugins: auto }) }, host: { handlers: {
+    'link.state': { paired: true, origin: ORIGIN, token: 'synthetic-device-token' }, 'link.path': { kind: 'direct' }, 'network.state': { online: true }, 'app.state': { active: true }, 'app.info': { version: '0.1.27', build: '28' }, 'notify.watch': null, 'notify.clear': null, 'notify.permission': { granted: true }, haptic: null,
+  } } })
+  await app.waitFor('id:more')
+  const calls = (method: string) => fake.calls.filter(c => c.method === `pluginManager/${method}`).map(c => c.args)
+  const openComputer = async () => { await app.press('id:more'); await app.press('text:Settings'); await app.press('id:settings-computer'); await app.waitFor('id:computer-plugins') }
+  return { app, calls, openComputer }
+}
+const rowUpdate = 'id:plugin-dsh-experimental-voice-input-bundle-update'
+test('checks registry plugins after linking, excludes the companion and updates only the confirmed row from its listed registry', async () => {
+  const { app, calls, openComputer } = await linked({})
+  await app.waitUntil(() => calls('listVersions').length >= 2)
+  expect(calls('listVersions').some(a => a.name === SELF)).toBe(false)
+  expect(calls('updateBundle')).toEqual([])
+  await openComputer(); await app.waitFor('id:computer-plugins-update-dot'); await app.press('id:computer-plugins')
+  await app.waitFor('text:0.1.0 → 0.2.0'); expect(app.shows('id:plugin-dsh-cua-bundle-update')).toBe(false)
+  await app.press(rowUpdate); await app.press('id:action-yes'); await app.waitFor('text:Updated to 0.2.0')
+  expect(calls('updateBundle')).toEqual([{ name: VOICE, version: '0.2.0', options: { registry: 'https://registry.example/plugins/' } }])
+  await app.back(); await app.waitFor('id:computer-plugins'); expect(app.shows('id:computer-plugins-update-dot')).toBe(false)
+})
+
+test('Update all waits for each answer and asks once', async () => {
+  const { app, calls, openComputer } = await linked({ pluginUpdates: 2, updateDelay: 900 })
+  await openComputer(); await app.press('id:computer-plugins'); await app.waitFor('text:Updates available: 2'); await app.press('id:plugins-update-all'); await app.press('id:action-yes')
+  await app.waitUntil(() => calls('updateBundle').length > 0); expect(calls('updateBundle').map(a => a.name)).toEqual([VOICE])
+  await app.waitFor('text:Updated to 0.3.0'); expect(calls('updateBundle').map(a => a.name)).toEqual([VOICE, '@deepseek-ai/dsh-cua-bundle'])
+})
+
+test('a view-only phone sees installed versions only, makes no registry query and shows no update controls or dot', async () => {
+  const { app, calls, openComputer } = await linked({ control: false }, true)
+  await openComputer(); expect(app.shows('id:computer-plugins-update-dot')).toBe(false)
+  await app.press('id:computer-plugins'); await app.waitFor('text:0.1.0')
+  for (const id of [rowUpdate, 'id:plugins-update-all', 'id:plugins-auto-update']) expect(app.shows(id)).toBe(false)
+  expect(app.texts().some(t => t.includes('→'))).toBe(false); expect(calls('listVersions')).toEqual([]); expect(calls('updateBundle')).toEqual([])
+})
+
+for (const mode of ['idle', 'running', 'no-hmr']) test(`automatic updates need confirmed hot reload and idle sessions: ${mode}`, async () => {
+  const { app, calls, openComputer } = await linked({ pluginUpdates: 2, running: mode === 'running', noHmr: mode === 'no-hmr' }, true)
+  await openComputer(); await app.press('id:computer-plugins'); await app.waitFor('text:Updates available: 2')
+  expect(calls('updateBundle')).toEqual([])
+  await app.press(rowUpdate); await app.press('id:action-yes')
+  if (mode === 'idle') await app.waitFor('text:Updated to 0.3.0')
+  else { await app.waitFor('text:Updates available: 1'); await app.wait(300) }
+  expect(calls('updateBundle').map(a => a.name)).toEqual(mode === 'idle' ? [VOICE, '@deepseek-ai/dsh-cua-bundle'] : [VOICE])
+})
+
+test('an unanswered automatic update keeps its row note and does not retry when Plugins checks again', async () => {
+  const { app, calls, openComputer } = await linked({ pluginUpdates: 2, lostUpdate: true }, true)
+  await openComputer(); await app.press('id:computer-plugins'); await app.waitFor(rowUpdate)
+  await app.press(rowUpdate); await app.press('id:action-yes'); await app.waitFor('text:Couldn’t confirm how the update ended. Open this page again to see the version.')
+  await app.back(); await app.press('id:computer-plugins'); await app.waitFor('id:plugin-dsh-cua-bundle-update')
+  expect(calls('updateBundle').map(a => a.name)).toEqual([VOICE, '@deepseek-ai/dsh-cua-bundle'])
+})
 
 test('lists the plugins in DSH Desktop\'s groups, by their own names, with what each is', async () => {
   const app = await start()

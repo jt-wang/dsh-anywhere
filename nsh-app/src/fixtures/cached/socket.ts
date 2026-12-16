@@ -1,7 +1,7 @@
 // The real app over a controllable transport. No computer, credentials or real network are used.
 import { host } from 'nsh'
 
-const params = host.params as { offline?: boolean; settingsDown?: boolean } | undefined
+const params = host.params as { offline?: boolean; settingsDown?: boolean; defaultWorkspace?: boolean } | undefined
 let online = !params?.offline
 let version = 1
 const sockets: FakeSocket[] = []
@@ -31,7 +31,7 @@ class FakeSocket {
     }
     let value: unknown
     if (m.endpoint === 'workspace/follow') value = { type: 'baseline', value: {
-      items: [{ workspaceId: 'w1', path: '/synthetic/project', title: `Project-v${version}`, sessionIds: ['s1', 's2'] }],
+      items: [{ workspaceId: 'w1', path: params?.defaultWorkspace ? '/sample/deepseek-harness/default-workspace' : '/synthetic/project', title: params?.defaultWorkspace ? 'default-workspace' : `Project-v${version}`, sessionIds: ['s1', 's2'] }],
       archivedSessionIds: [], pinnedSessionIds: ['s2'],
     } }
     else if (m.endpoint === 'session/follow') {

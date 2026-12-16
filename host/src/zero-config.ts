@@ -80,7 +80,7 @@ export function legacyConfigPath(platform: NodeJS.Platform = process.platform, e
 }
 
 /** DSH's `profileContext` service (dsh/lib/profile-boot: runProfile provides it to every profile plugin). */
-export interface ProfileFacts { readonly installAnchor?: unknown; readonly patchPath?: unknown }
+export interface ProfileFacts { readonly installAnchor?: unknown; readonly patchPath?: unknown; readonly dir?: unknown }
 
 /** The running DSH's version, read where DSH reads it. DSH 0.2.1-rc.3, inspected 2026-10-31 in the Desktop app.asar:
  * - dsh-app-boot `getDshRuntimeVersion()` is the `version` of dsh-app-boot's own package.json; DSH checks every

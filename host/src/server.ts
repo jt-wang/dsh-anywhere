@@ -8,6 +8,8 @@ import { HISTORY_CUT_NOTICE } from './dsh-adapter.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { internalDir, internalSha256, openInternal, readInternal } from './android-internal.ts';
 import { DshCallError, takeCredential } from './dsh-relay.ts';
 import { resolvePresented } from './presented.ts';
 import { basename } from 'node:path';
@@ -17,11 +19,12 @@ import { createServer as createHttpsServer } from 'node:https';
 import type { Server as HttpsServer } from 'node:https';
 import { prepareConfiguration } from './config.ts';
 import { errorEnvelope, HostError, publicError } from './errors.ts';
-import { HostState, hashSecret, allowsWorkspace } from './state.ts';
+import { HostState, hashSecret, allowsWorkspace as grantIncludes } from './state.ts';
+import type { createDodo } from './dodo.ts';
 import { createWorkspaceSource } from './workspace-source.ts';
 import type { WorkspaceSource } from './workspace-source.ts';
 import type { AuthorizedDevice, StoredCommand } from './state.ts';
-import type { FileUploadReservation, HostAdapter, HostConfiguration, PreparedHostConfiguration, HostSession, HostSnapshot } from './types.ts';
+import type { Check, FileUploadReservation, HostAdapter, HostConfiguration, PreparedHostConfiguration, HostSession, HostSnapshot } from './types.ts';
 import { isRequestId } from './state.ts';
 import { createTailcatConnector, readTailcatRelays } from './tailcat-connector.ts';
 import type { TailcatConnector, TailcatHelperCommand } from './tailcat-connector.ts';
@@ -30,6 +33,8 @@ import { createFolders, FolderError } from './folders.ts';
 import { homedir } from 'node:os';
 import { computerName } from './computer-name.ts';
 import type { ProgressService } from './progress-plugin.ts';
+import { SELF_BUNDLE, type SelfUpdate } from './self-update.ts';
+import { speechStorage } from './speech-storage.ts';
 /** The computer's name for the phone's Settings, looked up once. */
 let naming: Promise<string> | undefined;
 
@@ -38,6 +43,8 @@ export interface HostServerOptions {
   adapter: HostAdapter;
   /** Shared owner source, required for registry mode (no implicit discovery). */
   workspaceSource?: WorkspaceSource;
+  /** Read-only scope for session catalogs and snapshots (includes the Dodo workspace). */
+  sessionSource?: WorkspaceSource;
   /** Injected state is caller-owned; omitted state is closed by host.close(). */
   state?: HostState;
   /** Tests may shorten this; production heartbeats never exceed twenty seconds. */
@@ -51,6 +58,9 @@ export interface HostServerOptions {
   /** The `progress` service while the Progress plugin provides it (progress-plugin.ts), asked on every call; while it
    * returns nothing the companion has no progress calls and no `progress` flag. */
   progress?: () => ProgressService | undefined;
+  selfUpdate?: () => SelfUpdate | undefined;
+  profileDir?: string | undefined;
+  dodo?: () => Pick<ReturnType<typeof createDodo>, 'workspaceId' | 'status' | 'settings' | 'archived' | 'scopes' | 'newConversation' | 'unwatch' | 'notes'> | undefined;
 }
 export interface MobileHostServer {
   readonly server: HttpServer | HttpsServer;
@@ -66,6 +76,18 @@ const BODY_LIMIT = 64 * 1024;
  * workspace; `progress/settings` changes it only when it is given a value). */
 const coordinates = { sessionId: 'string', seq: 'number', index: 'number' } as const;
 const COMPANION_CALLS: Record<string, { keys: Record<string, 'string' | 'boolean' | 'number'>; required: string[]; execute: boolean | 'with-args' }> = {
+  'self/status': { keys: {}, required: [], execute: false },
+  'speech/storage': { keys: {}, required: [], execute: false },
+  'self/update': { keys: { version: 'string', integrity: 'string', requestId: 'string' }, required: ['version', 'integrity', 'requestId'], execute: true },
+  'android/internal': { keys: {}, required: [], execute: false },
+  'android/internal-apk': { keys: { sha256: 'string' }, required: ['sha256'], execute: false },
+  'dodo/status': { keys: {}, required: [], execute: false },
+  'dodo/settings': { keys: { enabled: 'boolean' }, required: [], execute: 'with-args' },
+  'dodo/new-conversation': { keys: {}, required: [], execute: true },
+  'dodo/unwatch': { keys: { coordinator: 'string', session: 'string' }, required: ['coordinator', 'session'], execute: true },
+  'dodo/notes': { keys: {}, required: [], execute: false },
+  'dodo/notes-write': { keys: { file: 'string', version: 'string', content: 'string' }, required: ['file', 'version', 'content'], execute: true },
+  'dodo/notes-undo': { keys: { file: 'string', change: 'string' }, required: ['file', 'change'], execute: true },
   'presented/stat': { keys: coordinates, required: Object.keys(coordinates), execute: false },
   'presented/read': { keys: coordinates, required: Object.keys(coordinates), execute: false },
   'folders/list': { keys: { path: 'string' }, required: [], execute: false },
@@ -166,6 +188,8 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
   const shutdown = new AbortController();
   let closing = false, started: Promise<{ baseUrl: string }> | undefined;
   let claimed = false;
+  // Maintenance owns SQLite until the runtime lock is released, including shutdown receipts.
+  const machine: Check = () => { if (!claimed) throw new HostError('unavailable'); };
 
   const dispatches = new Map<string, { deviceId: string; requestId: string; completion: Promise<StoredCommand | undefined> }>();
   const files = new FileStaging(config.statePath);
@@ -227,54 +251,54 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       try {
         if (closing) throw new HostError('unavailable');
         // This signal is host-owned, not tied to HTTP lifetime. Admission is already durable.
-        await checkScope(deviceId, command.workspaceId, true, command.operation !== 'create');
+        await checkScope(deviceId, command.workspaceId, true, command.operation !== 'create', 'sessionId' in command ? command.sessionId : undefined);
         if (command.operation !== 'create') {
           const snapshot = await sessionSnapshot(command.sessionId, deviceId, controller.signal, command.operation !== 'prompt');
           if (snapshot.session.workspaceId !== command.workspaceId) throw new HostError('forbidden');
           if (command.operation === 'cancel' && (!snapshot.session.running || snapshot.cursor !== command.expectedCursor)) throw new HostError('conflict');
         }
         if (closing) throw new HostError('unavailable');
-        await checkScope(deviceId, command.workspaceId, true, command.operation !== 'create');
-        dispatched = true;
+        const check = await writeCheck(deviceId, command.workspaceId, controller.signal, 'sessionId' in command ? command.sessionId : undefined);
+        check(); dispatched = true;
         let result: { sessionId?: string } | undefined;
         if (command.operation === 'create') {
           // Record the requested ID before upstream admission, and the returned ID
           // too: a future upstream may adopt a blank desktop session.
-          state.rememberMobileSession('session-' + command.requestId.toLowerCase());
-          result = await adapter.createSession({ workspaceId: command.workspaceId, requestId: command.requestId, ...(command.presetId ? { presetId: command.presetId } : {}) }, controller.signal, command.workspaceId);
-          state.rememberMobileSession(result.sessionId!);
+          state.rememberMobileSession('session-' + command.requestId.toLowerCase(), check);
+          result = await adapter.createSession({ workspaceId: command.workspaceId, requestId: command.requestId, ...(command.presetId ? { presetId: command.presetId } : {}) }, controller.signal, command.workspaceId, check);
+          state.rememberMobileSession(result.sessionId!, machine);
         }
         else if (command.operation === 'prompt') {
           const attachments: UploadedAttachment[] = [];
           for (const staged of command.staged ?? []) {
-            await checkScope(deviceId, command.workspaceId, true, true);
+            await checkScope(deviceId, command.workspaceId, true, true, command.sessionId);
             if (staged.filePath) {
               if (!adapter.upload) throw new HostError('unavailable');
               const release = await acquireSendUpload(deviceId);
               try {
-                await checkScope(deviceId, command.workspaceId, true, true);
-                attachments.push(await adapter.upload(command.sessionId, { ...(command.fileReservation ? { reservation: command.fileReservation } : {}), data: files.read(staged.filePath, controller.signal), size: staged.value.ref.size, mime: staged.value.ref.mime, name: staged.value.ref.name }, controller.signal, command.workspaceId));
+                await checkScope(deviceId, command.workspaceId, true, true, command.sessionId);
+                attachments.push(await adapter.upload(command.sessionId, { ...(command.fileReservation ? { reservation: command.fileReservation } : {}), data: files.read(staged.filePath, controller.signal), size: staged.value.ref.size, mime: staged.value.ref.mime, name: staged.value.ref.name }, controller.signal, command.workspaceId, check));
               } finally { release(); }
             } else attachments.push(staged.value);
           }
-          await checkScope(deviceId, command.workspaceId, true, true);
-          await adapter.prompt(command.sessionId, command.text, upstreamRequestId(deviceId, command.requestId), controller.signal, command.workspaceId, { delivery: command.options?.delivery ?? 'queue', ...(attachments.length ? { attachments } : {}) });
+          await checkScope(deviceId, command.workspaceId, true, true, command.sessionId);
+          await adapter.prompt(command.sessionId, command.text, upstreamRequestId(deviceId, command.requestId), controller.signal, command.workspaceId, { delivery: command.options?.delivery ?? 'queue', ...(attachments.length ? { attachments } : {}) }, check);
         }
         else if (command.operation === 'mutate') {
           if (!adapter.mutateSession) throw new HostError('unavailable');
-          await adapter.mutateSession(command.sessionId, command.mutation, controller.signal, command.workspaceId);
+          await adapter.mutateSession(command.sessionId, command.mutation, controller.signal, command.workspaceId, check);
         }
-        else await adapter.cancel(command.sessionId, controller.signal, command.expectedCursor, command.workspaceId);
+        else await adapter.cancel(command.sessionId, controller.signal, command.expectedCursor, command.workspaceId, check);
         if (closing) return undefined;
         if (command.operation === 'prompt') await Promise.all((command.staged ?? []).flatMap(u => u.filePath ? [files.remove(u.filePath)] : []));
-        return state.finishCommand(deviceId, command.requestId, 'accepted', { ...(result?.sessionId ? { result: { sessionId: result.sessionId } } : {}), httpStatus: command.operation === 'create' ? 201 : 200 });
+        return state.finishCommand(deviceId, command.requestId, 'accepted', { ...(result?.sessionId ? { result: { sessionId: result.sessionId } } : {}), httpStatus: command.operation === 'create' ? 201 : 200 }, machine);
       } catch (error) {
         if (closing) return undefined;
         if (command.operation === 'prompt') await Promise.all((command.staged ?? []).flatMap(u => u.filePath ? [files.remove(u.filePath)] : [])).catch(() => {});
         if ((!dispatched || error instanceof HostError) && error instanceof HostError && error.status >= 400 && error.status < 500) {
-          return state.finishCommand(deviceId, command.requestId, 'rejected', { error: { code: error.code, message: error.message }, httpStatus: error.status });
+          return state.finishCommand(deviceId, command.requestId, 'rejected', { error: { code: error.code, message: error.message }, httpStatus: error.status }, machine);
         }
-        return state.finishCommand(deviceId, command.requestId, 'uncertain', { error: { code: 'delivery_uncertain', message: 'Delivery could not be confirmed. Do not automatically resend this action.' }, httpStatus: 202 });
+        return state.finishCommand(deviceId, command.requestId, 'uncertain', { error: { code: 'delivery_uncertain', message: 'Delivery could not be confirmed. Do not automatically resend this action.' }, httpStatus: 202 }, machine);
       } finally {
         if (command.operation === 'prompt') command.fileReservation?.release();
         if (command.operation === 'prompt') await Promise.all((command.staged ?? []).flatMap(u => u.filePath ? [files.remove(u.filePath)] : [])).catch(() => {});
@@ -299,15 +323,31 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     if (!device) throw new HostError('unauthorized');
     return device;
   }
-  function checkKnownScope(deviceId: string, workspaceId: string, workspaceIds: ReadonlySet<string>, execute = false, hidden = false): AuthorizedDevice {
+  // The private instructions directory and any session holding cross-workspace grants are owner scopes.
+  const allowsWorkspace = (ids: readonly string[], id: string, sessionId?: string) => {
+    const dodo = options.dodo?.();
+    return grantIncludes(ids, id) && (dodo?.workspaceId() !== id || (ids.includes('*') && (!sessionId || !dodo.archived(sessionId)))) &&
+      (!sessionId || !dodo || dodo.scopes(sessionId).every(scope => grantIncludes(ids,scope)));
+  };
+  function checkKnownScope(deviceId: string, workspaceId: string, workspaceIds: ReadonlySet<string>, execute: boolean | 'notification-settings' = false, hidden = false, sessionId?:string): AuthorizedDevice {
     const device = freshDevice(deviceId);
-    if (!workspaceIds.has(workspaceId) || !allowsWorkspace(device.grants.readWorkspaceIds, workspaceId)) throw new HostError(hidden ? 'not_found' : 'forbidden');
-    if (execute && !allowsWorkspace(device.grants.executeWorkspaceIds, workspaceId)) throw new HostError('forbidden');
+    if (!workspaceIds.has(workspaceId) || !allowsWorkspace(device.grants.readWorkspaceIds, workspaceId, sessionId)) throw new HostError(hidden ? 'not_found' : 'forbidden');
+    if ((execute === true || (execute === 'notification-settings' && !allowsWorkspace([workspaceId],workspaceId,sessionId))) && !allowsWorkspace(device.grants.executeWorkspaceIds, workspaceId, sessionId)) throw new HostError('forbidden');
     return device;
   }
-  async function workspaceIds(): Promise<ReadonlySet<string>> { return new Set((await workspaceSource.list()).map(item => item.id)); }
-  async function checkScope(deviceId: string, workspaceId: string, execute = false, hidden = false): Promise<AuthorizedDevice> {
-    return checkKnownScope(deviceId, workspaceId, await workspaceIds(), execute, hidden);
+  async function workspaceIds(source = workspaceSource): Promise<ReadonlySet<string>> { return new Set((await source.list()).map(item => item.id)); }
+  async function writeCheck(deviceId: string, workspaceId: string, signal: AbortSignal, sessionId?: string): Promise<Check> {
+    const view = await workspaceSource.list(), ids = new Set(view.map(w => w.id));
+    return () => {
+      signal.throwIfAborted();
+      if (closing) throw new HostError('unavailable');
+      if (workspaceSource.isCurrent?.(view) === false || (sessionId && workspaceSource.archivedSessionIds().has(sessionId))) throw new HostError('not_found');
+      if (!sessionId && workspaceId === options.dodo?.()?.workspaceId()) throw new HostError('forbidden');
+      checkKnownScope(deviceId, workspaceId, ids, true, !!sessionId, sessionId);
+    };
+  }
+  async function checkScope(deviceId: string, workspaceId: string, execute = false, hidden = false, sessionId?:string): Promise<AuthorizedDevice> {
+    return checkKnownScope(deviceId, workspaceId, await workspaceIds(execute ? workspaceSource : options.sessionSource), execute, hidden, sessionId);
   }
   function childCount(value: unknown): number | undefined {
     if (value === undefined) return undefined;
@@ -315,10 +355,10 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     return value as number;
   }
   function sessionForDevice(session: HostSession, deviceId: string, ids: ReadonlySet<string>) {
-    const device = checkKnownScope(deviceId, session.workspaceId, ids, false, true);
+    const device = checkKnownScope(deviceId, session.workspaceId, ids, false, true, session.id);
     if (typeof session.id !== 'string' || typeof session.title !== 'string' || !Number.isFinite(session.updatedAt) || typeof session.running !== 'boolean') throw new HostError('internal_error');
     const runningSubagents = childCount(session.runningSubagents);
-    return { ...(session.model !== undefined ? { model: sessionModel(session.model) } : {}), id: session.id, title: session.title.slice(0, 256), workspaceId: session.workspaceId, updatedAt: session.updatedAt, running: session.running, ...(typeof session.blank === 'boolean' ? { blank: session.blank } : {}), waitingForAnswer: session.waitingForAnswer === true, ...(runningSubagents !== undefined ? { runningSubagents } : {}), canExecute: allowsWorkspace(device.grants.executeWorkspaceIds, session.workspaceId) };
+    return { ...(session.model !== undefined ? { model: sessionModel(session.model) } : {}), id: session.id, title: session.title.slice(0, 256), workspaceId: session.workspaceId, updatedAt: session.updatedAt, running: session.running, ...(typeof session.blank === 'boolean' ? { blank: session.blank } : {}), waitingForAnswer: session.waitingForAnswer === true, ...(runningSubagents !== undefined ? { runningSubagents } : {}), canExecute: allowsWorkspace(device.grants.executeWorkspaceIds, session.workspaceId, session.id) };
   }
   const correlationCache = new Map<string, Map<string, string>>();
   function correlationForDevice(deviceId: string): Map<string, string> {
@@ -332,7 +372,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
   }
   async function snapshotForDevice(snapshot: HostSnapshot, deviceId: string, expectedId: string) {
     if (!snapshot || snapshot.session.id !== expectedId || !Array.isArray(snapshot.messages) || !Number.isSafeInteger(snapshot.cursor) || snapshot.cursor < -1 || !['idle', 'running', 'waiting', 'unknown'].includes(snapshot.activity)) throw new HostError('internal_error');
-    const ids = await workspaceIds();
+    const ids = await workspaceIds(options.sessionSource);
     if (workspaceSource.archivedSessionIds().has(expectedId)) throw new HostError('not_found');
     const session = sessionForDevice(snapshot.session, deviceId, ids);
     const correlation = correlationForDevice(deviceId);
@@ -344,7 +384,8 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
           (message.step !== undefined && (typeof message.step.callId !== 'string' || Buffer.byteLength(message.step.callId) > 256 || !TOOL_NAME.test(message.step.tool) || !STEP_KINDS.has(message.step.kind) || !STEP_STATUSES.has(message.step.status))) ||
           (message.serviceText !== undefined && typeof message.serviceText !== 'string')) throw new HostError('internal_error');
       if (message.delivery !== undefined && !['queue', 'steer'].includes(message.delivery)) throw new HostError('internal_error');
-      return { ...(message.delivery !== undefined ? { delivery: message.delivery } : {}), ...(message.attachments ? { attachments: safeAttachmentRefs(message.attachments) } : {}), ...(message.kind !== undefined ? { kind: message.kind } : {}), ...(message.step ? { step: { callId: message.step.callId, tool: message.step.tool, kind: message.step.kind, status: message.step.status } } : {}), ...(message.serviceText !== undefined ? { serviceText: message.serviceText } : {}), id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, ...(message.requestId && isRequestId(message.requestId) ? { requestId: mobileId(message.requestId) } : {}), ...(message.provisional === true ? { provisional: true } : {}) };
+      const origin = message.role === 'user' && message.requestId?.startsWith('dodo-') ? (message.requestId.startsWith('dodo-inbox-') ? 'dodo-inbox' : 'dodo') : undefined;
+      return { ...(origin ? { origin } : {}), ...(message.delivery !== undefined ? { delivery: message.delivery } : {}), ...(message.attachments ? { attachments: safeAttachmentRefs(message.attachments) } : {}), ...(message.kind !== undefined ? { kind: message.kind } : {}), ...(message.step ? { step: { callId: message.step.callId, tool: message.step.tool, kind: message.step.kind, status: message.step.status } } : {}), ...(message.serviceText !== undefined ? { serviceText: message.serviceText } : {}), id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, ...(message.requestId && isRequestId(message.requestId) ? { requestId: mobileId(message.requestId) } : {}), ...(message.provisional === true ? { provisional: true } : {}) };
     });
     const detail = snapshot.activityDetail;
     if (detail !== undefined && (!detail || !Number.isSafeInteger(detail.turnStartedAt) || detail.turnStartedAt < 0 ||
@@ -369,7 +410,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     const session = list.find(item => item.id === sessionId);
     if (!session) throw new HostError('not_found');
     if (workspaceSource.archivedSessionIds().has(sessionId)) throw new HostError('not_found');
-    await checkScope(deviceId, session.workspaceId, false, true);
+    await checkScope(deviceId, session.workspaceId, false, true, session.id);
     return session;
   }
   async function failedPointRead(sessionId: string, deviceId: string, signal: AbortSignal, error: unknown): Promise<never> {
@@ -382,7 +423,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
         ? await adapter.sessionScope(sessionId, signal)
         : (await permittedSession(sessionId, deviceId, signal)).workspaceId;
       signal.throwIfAborted();
-      await checkScope(deviceId, workspaceId, false, true);
+      await checkScope(deviceId, workspaceId, false, true, sessionId);
       if (workspaceSource.archivedSessionIds().has(sessionId)) throw new HostError('not_found');
     } catch (resolutionError) {
       // Old listing omits unreadable headers. Failure admission must hide them
@@ -405,13 +446,29 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     signal.throwIfAborted();
     if (session && snapshot.session.workspaceId !== session.workspaceId) throw new HostError('not_found');
     if (workspaceSource.archivedSessionIds().has(sessionId)) throw new HostError('not_found');
-    await checkScope(deviceId, snapshot.session.workspaceId, false, true);
+    await checkScope(deviceId, snapshot.session.workspaceId, false, true, snapshot.session.id);
     return snapshot;
   }
 
-  const streams = new Set<{ deviceId: string; kind: 'chat' | 'notification'; stop: () => void }>();
+  const streams = new Set<{ deviceId: string; kind: 'chat' | 'notification'; stop: () => void; recheck: () => void }>();
   const streamCounts = new Map<string, number>();
-  const onRevoke = state.onRevoke(deviceId => { tailcat?.sweep(); pruneUploads(deviceId); for (const stream of streams) if (stream.deviceId === deviceId) stream.stop(); });
+  const owners = new Map<AbortController, { id: string; recheck(): boolean }>();
+  function trackRelay(id: string, allowed: (device: AuthorizedDevice) => boolean) {
+    const controller = new AbortController();
+    const recheck = () => {
+      if (controller.signal.aborted) return false;
+      try { if (allowed(freshDevice(id))) return true; } catch { /* No durable grant. */ }
+      controller.abort(); return false;
+    };
+    owners.set(controller, { id, recheck });
+    return { signal: controller.signal, recheck, close: () => { owners.delete(controller); controller.abort(); } };
+  }
+  const recheckOwners = (only?: string) => {
+    for (const { id, recheck } of owners.values()) if (!only || only === id) recheck();
+  };
+  const ownerSweep = setInterval(recheckOwners, 1000).unref();
+  const onRevoke = state.onRevoke(deviceId => { recheckOwners(deviceId); tailcat?.sweep(); pruneUploads(deviceId); for (const stream of streams) if (stream.deviceId === deviceId) stream.stop(); });
+  const onGrant = state.onGrantChange(id => { recheckOwners(id); for (const stream of streams) if (stream.deviceId === id) stream.recheck(); });
   async function streamSnapshots(sessionId: string, deviceId: string, res: ServerResponse, requestSignal: AbortSignal): Promise<void> {
     // A phone shows one chat at a time. Its previous stream may still hold a slot when it reopens
     // (the close travels through Tailcat), so the newest chat stream wins over the device's oldest.
@@ -436,7 +493,10 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       res.off('close', stop);
       if (res.headersSent && !res.destroyed) res.end();
     };
-    const registration = { deviceId, kind: 'chat' as const, stop }; streams.add(registration);
+    const registration = { deviceId, kind: 'chat' as const, stop, recheck: () => {
+      if (latest && !allowsWorkspace(freshDevice(deviceId).grants.readWorkspaceIds, latest.session.workspaceId, sessionId)) stop();
+      else if (latest && !blockedSince) void frame(latest, true).catch(stop);
+    } }; streams.add(registration);
     requestSignal.addEventListener('abort', stop, { once: true }); res.once('close', stop);
     if (requestSignal.aborted) { stop(); return; }
     let lastFrame = '';
@@ -476,7 +536,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       } catch (error) { return await failedPointRead(sessionId, deviceId, controller.signal, error); }
       const first = opening.value;
       controller.signal.throwIfAborted();
-      await checkScope(deviceId, first.session.workspaceId, false, true);
+      await checkScope(deviceId, first.session.workspaceId, false, true, first.session.id);
       await snapshotForDevice(first, deviceId, sessionId);
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Accel-Buffering': 'no' });
       await frame(first);
@@ -490,7 +550,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
         rechecking = true;
         void (async () => {
           try {
-            await checkScope(deviceId, first.session.workspaceId, false, true);
+            await checkScope(deviceId, first.session.workspaceId, false, true, first.session.id);
             if (workspaceSource.archivedSessionIds().has(sessionId)) throw new HostError('not_found');
             if (blockedSince && Date.now() - blockedSince >= 5_000) { stop(); return; }
             if (latest && !blockedSince) await frame(latest, true);
@@ -538,7 +598,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       const count = (streamCounts.get(deviceId) ?? 1) - 1; if (count) streamCounts.set(deviceId, count); else streamCounts.delete(deviceId);
       signal.removeEventListener('abort', stop); res.off('close', stop); if (res.headersSent && !res.destroyed) res.end();
     };
-    const registration = { deviceId, kind: 'notification' as const, stop }; streams.add(registration);
+    const registration = { deviceId, kind: 'notification' as const, stop, recheck: () => { void send(); } }; streams.add(registration);
     signal.addEventListener('abort', stop, { once: true }); res.once('close', stop);
     let cursor = after, heartbeat = Date.now(), lastCoverage = '';
     async function send(first = false) {
@@ -610,8 +670,12 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     const method = url.pathname.slice('/companion/'.length), spec = COMPANION_CALLS[method];
     if (req.method !== 'POST' || !spec || url.search || (method.startsWith('progress/') && !options.progress?.())) throw new HostError('not_found');
     limits.take(`device:${device.deviceId}`, 120);
-    const { readWorkspaceIds, executeWorkspaceIds } = freshDevice(device.deviceId).grants;
-    if (!readWorkspaceIds.includes('*') || (spec.execute === true && !executeWorkspaceIds.includes('*'))) throw new HostError('forbidden');
+    const authorize = (execute: boolean): undefined => {
+      signal.throwIfAborted();
+      const current = state.getDevice(device.deviceId);
+      if (!current?.grants.readWorkspaceIds.includes('*') || (execute && !controls(current))) throw new HostError('forbidden');
+    };
+    authorize(spec.execute === true);
     const body = await bodyJson(req, signal); keys(body, ['type', 'rpcId', 'method', 'payload']);
     const payload = body.payload as Record<string, unknown> | null, rpcId = body.rpcId;
     if (body.type !== 'client-request' || body.method !== method || typeof rpcId !== 'string' || rpcId.length > 128 || !payload || typeof payload !== 'object' || Array.isArray(payload)) throw new HostError('invalid_request');
@@ -619,35 +683,83 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     const args = payload.args as Record<string, unknown> | null;
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new HostError('invalid_request');
     keys(args, Object.keys(spec.keys), spec.required);
-    if (Object.entries(args).some(([key, value]) => typeof value !== spec.keys[key] || (typeof value === 'string' && value.length > (key === 'sessionId' ? 128 : 4096))
+    if (Object.entries(args).some(([key, value]) => typeof value !== spec.keys[key] || (typeof value === 'string' && value.length > (key === 'sessionId' ? 128 : key === 'content' ? 65536 : 4096))
       || (typeof value === 'number' && (!Number.isSafeInteger(value) || value < 0)))) throw new HostError('invalid_request');
-    if (spec.execute === 'with-args' && Object.keys(args).length && !executeWorkspaceIds.includes('*')) throw new HostError('forbidden');
+    const execute = spec.execute === true || (spec.execute === 'with-args' && Object.keys(args).length > 0);
+    authorize(execute);
     const path = args.path as string | undefined;
     let value: unknown;
     try {
-      if (method.startsWith('presented/')) {
+      if (method === 'android/internal') {
+        const meta = await readInternal(internalDir(config.statePath));
+        value = meta ? { available: true, ...meta } : { available: false };
+      } else if (method === 'android/internal-apk') {
+        const sha256 = args.sha256 as string;
+        if (!internalSha256.test(sha256)) throw new HostError('invalid_request');
+        const file = await openInternal(internalDir(config.statePath), sha256);
+        if (!file) throw new DshCallError('android-internal/changed', 'The computer has a different internal build now. Check again.');
+        const access = trackRelay(device.deviceId, current => current.grants.readWorkspaceIds.includes('*'));
+        try {
+          authorize(false);
+          res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': String(file.meta.bytes), 'Cache-Control': 'no-store' });
+          // The request signal also aborts when the response closes.
+          await pipeline(file.stream, res, { signal: AbortSignal.any([signal, access.signal]) });
+        } finally { file.stream.destroy(); access.close(); }
+        return;
+      } else if (method === 'speech/storage') value = await speechStorage(options.profileDir);
+      else if (method.startsWith('self/')) {
+        const updater = options.selfUpdate?.();
+        if (!updater) throw new HostError('not_found');
+        const check = () => authorize(true);
+        value = method === 'self/status' ? updater.status()
+          : await updater.start({ version: args.version as string, integrity: args.integrity as string, requestId: args.requestId as string }, device.deviceId, () => {
+          check(); state.recordPhoneChange(device, 'pluginManager/updateBundle', SELF_BUNDLE, { title: 'DSH Anywhere' });
+        }, check);
+        if ((value as { phase?: string })?.phase === 'unknown' && method === 'self/update') throw new DshCallError('delivery_uncertain', 'The update result is unknown. Check the companion status before retrying.');
+      } else if (method.startsWith('presented/')) {
         const relay = options.dsh?.();
         if (!relay) throw new HostError('unavailable');
         const sessionId = args.sessionId as string;
         const file = await resolvePresented(relay.call, sessionId, args.seq as number, args.index as number, signal);
-        signal.throwIfAborted(); freshDevice(device.deviceId);
+        authorize(false);
         const scope = { workspaceFileScopeId: sessionId, path: file.path };
-        if (method === 'presented/read') { await relay.readBytes(res, rpcId, scope, signal); return; }
+        if (method === 'presented/read') {
+          const access = trackRelay(device.deviceId, current => current.grants.readWorkspaceIds.includes('*'));
+          res.once('close', access.close);
+          await relay.readBytes(res, rpcId, scope, access); return;
+        }
         const { bytes, version } = await relay.call('workspaceFiles/stat', scope, signal) as { bytes?: number; version: string };
         value = { name: basename(file.path), description: file.description, bytes, version };
+      } else if (method.startsWith('dodo/notes')) {
+        const notes = options.dodo?.()?.notes;
+        if (!notes) throw new HostError('not_found');
+        if (method === 'dodo/notes') value = { files: [notes.read('AGENTS.md'), notes.read('MEMORY.md')] };
+        else {
+          const file = args.file as string, check = () => authorize(true);
+          if (method === 'dodo/notes-write') notes.write(file, args.version as string, args.content as string, check);
+          else notes.undo(file, args.change as string, check);
+          check(); state.recordPhoneChange(device, method, 'dodo/' + file, { title: 'Dodo' });
+          value = notes.read(file);
+        }
       } else {
         const progress = method.startsWith('progress/') ? options.progress?.() : undefined;
         if (method.startsWith('progress/') && !progress) throw new HostError('not_found');
-        value = method === 'progress/list' ? await progress!.list(signal)
-          : method === 'progress/settings' ? (Object.keys(args).length ? await progress!.configure(args as { judge?: boolean; language?: string }) : progress!.settings())
-          : method === 'folders/list' ? await folders.list(path, signal) : method === 'folders/check' ? await folders.check(path!) : await folders.create(path!, args.name as string);
+        const dodo = options.dodo?.();
+        if (method.startsWith('dodo/') && method !== 'dodo/status' && !dodo) throw new HostError('not_found');
+        value = method === 'dodo/status' ? dodo ? await dodo.status() : { state: 'unsupported', reason: 'no-companion-state' }
+          : method === 'dodo/settings' ? await dodo!.settings(args, () => authorize(execute))
+          : method === 'dodo/new-conversation' ? await dodo!.newConversation(() => authorize(true))
+          : method === 'dodo/unwatch' ? await dodo!.unwatch(args.coordinator as string, args.session as string, () => authorize(true))
+          : method === 'progress/list' ? await progress!.list(signal)
+          : method === 'progress/settings' ? (Object.keys(args).length ? await progress!.configure(args as { judge?: boolean; language?: string }, () => authorize(true)) : progress!.settings())
+          : method === 'folders/list' ? await folders.list(path, signal) : method === 'folders/check' ? await folders.check(path!) : await folders.create(path!, args.name as string, () => authorize(true));
       }
     } catch (error) {
+      authorize(execute);
       if (!(error instanceof FolderError || error instanceof DshCallError)) throw error;
-      signal.throwIfAborted();
       sendJson(res, 200, { type: 'server-response', rpcId, result: { ok: false, error: { code: error.code, message: error.message, ...(error instanceof FolderError ? { details: { path: error.path } } : {}) } } }); return;
     }
-    signal.throwIfAborted(); freshDevice(device.deviceId);
+    signal.throwIfAborted(); authorize(execute);
     sendJson(res, 200, { type: 'server-response', rpcId, result: { ok: true, value } });
   }
 
@@ -662,16 +774,14 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       if (url.pathname.startsWith('/companion/')) { await companionCall(device, req, res, url, signal); return; }
       // A phone that may read every workspace but run none (`pair --read all` without --execute) may still read the
       // computer's settings and plugin list, never change them: only these DSH calls, and no WebSocket (upgrade below).
-      if (!controls(device)) {
-        if (!device.grants.readWorkspaceIds.includes('*') || req.method !== 'POST' || !READ_ONLY_CALLS.has(url.pathname.slice('/api/'.length))) throw new HostError('forbidden');
-        const relay = options.dsh?.();
-        if (!relay) throw new HostError('unavailable');
-        if (!relay.serve(req, res, url)) throw new HostError('not_found');
-        return;
-      }
-      ownerRelay(device);
+      const owner = controls(device);
+      if (!owner && (!device.grants.readWorkspaceIds.includes('*') || req.method !== 'POST' || !url.pathname.startsWith('/api/') || !READ_ONLY_CALLS.has(url.pathname.slice('/api/'.length)))) throw new HostError('forbidden');
+      const relay = options.dsh?.();
+      if (!relay) throw new HostError('unavailable');
+      const access = trackRelay(device.deviceId, owner ? controls : current => current.grants.readWorkspaceIds.includes('*'));
+      res.once('close', access.close);
       // Changes of the computer's settings and plugins are kept with the phone's name, for the computer's Settings page.
-      if (!options.dsh?.()?.serve(req, res, url, change => state.recordPhoneChange(device, change.method, change.target, change.label))) throw new HostError('not_found');
+      if (!relay.serve(req, res, url, access, owner ? change => state.recordPhoneChange(device, change.method, change.target, change.label) : undefined)) throw new HostError('not_found');
       return;
     }
     if (!req.url?.startsWith('/v1/') || req.url.length > 2048 || /[#\x00-\x20\\]/.test(req.url)) throw new HostError('invalid_request');
@@ -690,7 +800,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       limits.take('pair-global', 30); limits.take(`pair:${req.socket.remoteAddress ?? 'unknown'}`, 10);
       const body = await bodyJson(req, signal); keys(body, ['pairingToken', 'deviceName']);
       if (typeof body.pairingToken !== 'string' || typeof body.deviceName !== 'string') throw new HostError('invalid_request');
-      const result = state.consumePairing(body.pairingToken, body.deviceName);
+      const result = state.consumePairing(body.pairingToken, body.deviceName, () => { signal.throwIfAborted(); });
       sendJson(res, 201, { ...result, hostName: config.hostName, protocolVersion: 1 }); return;
     }
     const device = authorized(req);
@@ -707,17 +817,21 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       const body = await bodyJson(req, signal);
       if (Buffer.byteLength(JSON.stringify(body)) > 32768) throw new HostError('payload_too_large');
       // Parse first without committing; unauthorized override IDs are hidden.
-      const sessions = await adapter.listSessions(signal), ids = await workspaceIds();
-      for (const p of Array.isArray(body.projects) ? body.projects : []) {
-        if (!p || typeof p.workspaceId !== 'string') throw new HostError('invalid_request');
-        checkKnownScope(device.deviceId, p.workspaceId, ids, false, true);
-      }
-      for (const c of Array.isArray(body.chats) ? body.chats : []) {
-        const session = sessions.find(s => s.id === c?.sessionId);
-        if (!session || workspaceSource.archivedSessionIds().has(session.id)) throw new HostError('not_found');
-        checkKnownScope(device.deviceId, session.workspaceId, ids, false, true);
-      }
-      sendJson(res, 200, notifications.putSettings(device.deviceId, body)); return;
+      const sessions = await adapter.listSessions(signal), view = await workspaceSource.list(), ids = new Set(view.map(w => w.id));
+      const check: Check = () => {
+        signal.throwIfAborted(); freshDevice(device.deviceId);
+        if (workspaceSource.isCurrent?.(view) === false) throw new HostError('not_found');
+        for (const p of Array.isArray(body.projects) ? body.projects : []) {
+          if (!p || typeof p.workspaceId !== 'string') throw new HostError('invalid_request');
+          checkKnownScope(device.deviceId, p.workspaceId, ids, 'notification-settings', true);
+        }
+        for (const c of Array.isArray(body.chats) ? body.chats : []) {
+          const session = sessions.find(s => s.id === c?.sessionId);
+          if (!session || workspaceSource.archivedSessionIds().has(session.id)) throw new HostError('not_found');
+          checkKnownScope(device.deviceId, session.workspaceId, ids, 'notification-settings', true, session.id);
+        }
+      };
+      check(); sendJson(res, 200, notifications.putSettings(device.deviceId, body, check)); return;
     }
     if (req.method === 'GET' && ['/v1/notification-events', '/v1/notification-events/stream'].includes(url.pathname)) {
       if (!notifications) throw new HostError('unavailable');
@@ -738,7 +852,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       sendJson(res, 200, { items: workspaces.filter(workspace => allowsWorkspace(current.grants.readWorkspaceIds, workspace.id)).map(workspace => ({ id: workspace.id, name: workspace.name, canExecute: allowsWorkspace(current.grants.executeWorkspaceIds, workspace.id) })) }); return;
     }
     if (req.method === 'GET' && url.pathname === '/v1/capabilities') {
-      sendJson(res, 200, { protocolVersion: 1, hostVersion: HOST_VERSION, release: RELEASE_VERSION, hostName: config.hostName, computerName: await (naming ??= computerName()), upstreamVersion: adapter.upstreamVersion, capabilities: { sessions: true, textPrompt: true, cancel: true, liveSnapshots: true, questionSkip: false, fileDownload: false, ...(adapter.phoneCapabilities?.() ?? { attachments: false, questions: false, steer: false, queue: false, rename: false, models: false }), approvals: false, push: false, notifications: !!notifications, ...(options.progress?.() ? { progress: true } : {}), ...(options.dsh?.() ? { presented: true } : {}), control: controls(freshDevice(device.deviceId)) }, notificationCapabilities: { version: 1, coverage: notifications?.coverage ?? 'degraded', feed: !!notifications, unifiedPush: false, retentionMs: 604800000 } }); return;
+      sendJson(res, 200, { protocolVersion: 1, hostVersion: HOST_VERSION, release: RELEASE_VERSION, hostName: config.hostName, computerName: await (naming ??= computerName()), upstreamVersion: adapter.upstreamVersion, capabilities: { sessions: true, textPrompt: true, cancel: true, liveSnapshots: true, questionSkip: false, fileDownload: false, ...(adapter.phoneCapabilities?.() ?? { attachments: false, questions: false, steer: false, queue: false, rename: false, models: false }), approvals: false, push: false, notifications: !!notifications, ...(options.progress?.() ? { progress: true } : {}), ...(options.dodo?.() ? { dodo: true, dodoSettings: true } : {}), ...(options.dsh?.() ? { presented: true } : {}), ...(options.selfUpdate?.() ? { selfUpdate: true } : {}), control: controls(freshDevice(device.deviceId)) }, notificationCapabilities: { version: 1, coverage: notifications?.coverage ?? 'degraded', feed: !!notifications, unifiedPush: false, retentionMs: 604800000 } }); return;
     }
     if (req.method === 'GET' && url.pathname === '/v1/models') {
       if (!adapter.models) throw new HostError('unavailable');
@@ -762,9 +876,9 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
         offset = stored.offset;
       }
       const sessions = await adapter.listSessions(signal); signal.throwIfAborted();
-      const ids = await workspaceIds(); signal.throwIfAborted();
+      const ids = await workspaceIds(options.sessionSource); signal.throwIfAborted();
       const archived = workspaceSource.archivedSessionIds(), current = freshDevice(device.deviceId);
-      const scoped = sessions.filter(session => state.mobileSessionVisible(session.id, session.blank) && ids.has(session.workspaceId) && !archived.has(session.id) && allowsWorkspace(current.grants.readWorkspaceIds, session.workspaceId) && (workspaceId === undefined || session.workspaceId === workspaceId)).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+      const scoped = sessions.filter(session => (state.mobileSessionVisible(session.id, session.blank, machine) || !!options.dodo?.()?.scopes(session.id).length) && ids.has(session.workspaceId) && !archived.has(session.id) && allowsWorkspace(current.grants.readWorkspaceIds, session.workspaceId, session.id) && (workspaceId === undefined || session.workspaceId === workspaceId)).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
       const items = scoped.slice(offset, offset + limit).map(session => sessionForDevice(session, current.deviceId, ids));
       let nextCursor: string | null = null;
       if (offset + limit < scoped.length) {
@@ -778,7 +892,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     if (req.method === 'DELETE' && segments[0] === 'sessions' && segments.length === 4 && segments[2] === 'uploads') {
       const upload = uploads.get(segments[3]!);
       if (!upload || upload.deviceId !== device.deviceId || upload.sessionId !== segments[1]) throw new HostError('not_found');
-      await checkScope(device.deviceId, upload.workspaceId, true, true);
+      await checkScope(device.deviceId, upload.workspaceId, true, true, upload.sessionId);
       removeUpload(segments[3]!); await Promise.all([...cleanups]);
       res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return;
     }
@@ -786,7 +900,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       if (!adapter.upload || !adapter.phoneCapabilities?.().attachments) throw new HostError('unavailable');
       limits.take(`upload:${device.deviceId}`, 12);
       const snapshot = await sessionSnapshot(segments[1]!, device.deviceId, signal);
-      await checkScope(device.deviceId, snapshot.session.workspaceId, true, true);
+      await checkScope(device.deviceId, snapshot.session.workspaceId, true, true, snapshot.session.id);
       const mime = req.headers['content-type'] ?? '', length = req.headers['content-length'];
       if (req.headers['content-encoding'] && req.headers['content-encoding'] !== 'identity') throw new HostError('unsupported_media_type');
       if (!UPLOAD_MIMES.includes(mime)) throw new HostError('unsupported_media_type');
@@ -807,7 +921,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
         let received = 0;
         const data = (async function* () {
           for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-            signal.throwIfAborted(); await checkScope(device.deviceId, snapshot.session.workspaceId, true, true);
+            signal.throwIfAborted(); await checkScope(device.deviceId, snapshot.session.workspaceId, true, true, snapshot.session.id);
             const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string); received += bytes.length;
             if (received > size || received > UPLOAD_LIMIT) throw new HostError('payload_too_large');
             yield bytes;
@@ -815,13 +929,14 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
           if (received !== size) throw new HostError('invalid_request');
         })();
         let value: UploadedAttachment;
-        if (imageBytes) value = await adapter.upload(segments[1]!, { data, size, mime, name }, signal, snapshot.session.workspaceId);
+        const check = await writeCheck(device.deviceId, snapshot.session.workspaceId, signal, segments[1]!);
+        if (imageBytes) value = await adapter.upload(segments[1]!, { data, size, mime, name }, signal, snapshot.session.workspaceId, check);
         else {
           files.assertOutside(await workspaceSource.list()); signal.throwIfAborted();
-          filePath = await files.save(data, size, signal);
+          filePath = await files.save(data, size, signal, check);
           value = { ref: { id: randomBytes(24).toString('hex'), name, size, mime, kind: 'file' }, upstream: { type: 'file', receiptId: '' } };
         }
-        signal.throwIfAborted(); await checkScope(device.deviceId, snapshot.session.workspaceId, true, true); signal.throwIfAborted();
+        signal.throwIfAborted(); await checkScope(device.deviceId, snapshot.session.workspaceId, true, true, snapshot.session.id); signal.throwIfAborted();
         const uploadId = randomBytes(24).toString('base64url'), expiresAt = Date.now() + 10 * 60_000;
         const ref = safeAttachmentRefs([value.ref])[0]!;
         if (ref.size !== size || ref.mime !== mime) throw new HostError('internal_error');
@@ -838,7 +953,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
         if (!visible.messages.some(m => m.attachments?.some(a => a.kind === 'file' && a.id === segments[3]))) throw new HostError('not_found');
         const session = visible.session;
         const value = await adapter.file(session.id, segments[3]!, signal, session.workspaceId); assertOpen(res, signal);
-        await checkScope(device.deviceId, session.workspaceId, false, true); assertOpen(res, signal);
+        await checkScope(device.deviceId, session.workspaceId, false, true, session.id); assertOpen(res, signal);
         const ref = safeAttachmentRefs([value.ref])[0]!;
         if (ref.kind !== 'file' || ref.id !== segments[3] || value.data.length !== ref.size || ref.size > UPLOAD_LIMIT) throw new HostError('payload_too_large');
         const name = encodeURIComponent(ref.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
@@ -856,7 +971,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
         if (!visible.messages.some(m => m.attachments?.some(a => a.kind === 'image' && a.id === segments[3]))) throw new HostError('not_found');
         const session = visible.session;
         const value = await adapter.image(session.id, segments[3]!, signal, session.workspaceId); assertOpen(res, signal);
-        await checkScope(device.deviceId, session.workspaceId, false, true); assertOpen(res, signal);
+        await checkScope(device.deviceId, session.workspaceId, false, true, session.id); assertOpen(res, signal);
         if (value.data.length > UPLOAD_LIMIT || value.data.length !== value.ref.size || value.ref.id !== segments[3] || !UPLOAD_MIMES.slice(0, 4).includes(value.ref.mime) || value.ref.kind !== 'image') throw new HostError('payload_too_large');
         res.writeHead(200, { 'Content-Type': value.ref.mime, 'Content-Length': String(value.data.length), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'inline' }); await sendBytes(res, value.data); return;
       } finally {
@@ -874,7 +989,9 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     if (req.method === 'GET' && segments[0] === 'commands' && segments.length === 2) {
       if (!isRequestId(segments[1])) throw new HostError('invalid_request');
       const receipt = state.getCommand(device.deviceId, segments[1]);
-      if (!receipt) throw new HostError('not_found');
+      if (!receipt?.workspaceId) throw new HostError('not_found');
+      const current = await checkScope(device.deviceId, receipt.workspaceId, false, true, receipt.sessionId ?? undefined);
+      if (!allowsWorkspace(current.grants.executeWorkspaceIds, receipt.workspaceId, receipt.sessionId ?? undefined) || (receipt.sessionId === null && !controls(current))) throw new HostError('not_found');
       sendJson(res, 200, receipt.receipt); return;
     }
     if (req.method === 'POST' && segments[0] === 'sessions') {
@@ -907,7 +1024,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
         // A receipt replay never calls upstream, even if the session vanished or DSH is offline.
         // Its internal admission scope still has to be configured/readable/executable now.
         if (!prior.workspaceId) throw new HostError('forbidden');
-        await checkScope(device.deviceId, prior.workspaceId, true, operation !== 'create');
+        await checkScope(device.deviceId, prior.workspaceId, true, operation !== 'create', segments[1]);
         sendJson(res, repeated.httpStatus, repeated.receipt);
       };
       if (state.getCommand(device.deviceId, requestId)) { await replay(); return; }
@@ -919,10 +1036,11 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       if (segments.length === 1) {
         keys(body, ['requestId', 'workspaceId', 'presetId'], ['requestId', 'workspaceId']);
         if (typeof body.workspaceId !== 'string' || (body.presetId !== undefined && (typeof body.presetId !== 'string' || !body.presetId || body.presetId.length > 256 || /[\x00-\x1f\x7f]/.test(body.presetId)))) throw new HostError('invalid_request');
+        if (body.workspaceId === options.dodo?.()?.workspaceId()) throw new HostError('forbidden');
         command = { operation: 'create', requestId, workspaceId: body.workspaceId, ...(body.presetId !== undefined ? { presetId: body.presetId as string } : {}) };
       } else if (segments.length === 3) {
         const snapshot = await sessionSnapshot(segments[1]!, device.deviceId, signal, operation !== 'prompt');
-        await checkScope(device.deviceId, snapshot.session.workspaceId, true, true);
+        await checkScope(device.deviceId, snapshot.session.workspaceId, true, true, snapshot.session.id);
         if (state.getCommand(device.deviceId, requestId)) { await replay(); return; }
         const base = { requestId, sessionId: segments[1]!, workspaceId: snapshot.session.workspaceId };
         if (mutation) {
@@ -935,13 +1053,13 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
           command = { ...base, operation: 'prompt', text: body.text as string, staged: attachments, options: { delivery: body.delivery === 'steer' ? 'steer' : 'queue' } };
         } else command = { ...base, operation: 'cancel', expectedCursor: body.expectedCursor as number };
       } else throw new HostError('not_found');
-      await checkScope(device.deviceId, command.workspaceId, true, command.operation !== 'create');
+      await checkScope(device.deviceId, command.workspaceId, true, command.operation !== 'create', 'sessionId' in command ? command.sessionId : undefined);
       if (command.operation === 'create' && command.presetId) {
         const presets = await adapter.listPresets(signal); signal.throwIfAborted();
         if (!presets.some(preset => preset.id === command.presetId)) throw new HostError('invalid_request');
       }
       signal.throwIfAborted();
-      await checkScope(device.deviceId, command.workspaceId, true, command.operation !== 'create');
+      await checkScope(device.deviceId, command.workspaceId, true, command.operation !== 'create', 'sessionId' in command ? command.sessionId : undefined);
       let reservation: FileUploadReservation | undefined, transferred = false;
       try {
       if (!state.getCommand(device.deviceId, requestId) && command.operation === 'prompt') {
@@ -949,13 +1067,13 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
         if (count && adapter.reserveFileUploads) {
           reservation = await adapter.reserveFileUploads(command.sessionId, count, signal, command.workspaceId);
           command.fileReservation = reservation;
-          signal.throwIfAborted(); await checkScope(device.deviceId, command.workspaceId, true, true);
+          signal.throwIfAborted(); await checkScope(device.deviceId, command.workspaceId, true, true, command.sessionId);
         }
       }
       if (state.getCommand(device.deviceId, requestId)) { await replay(); return; }
       if (command.operation === 'prompt' && command.staged?.length && attachmentDispatches >= 16) throw new HostError('rate_limited');
       if (command.operation === 'prompt' && command.staged?.some(u => u.claimed || ![...uploads.values()].includes(u) || u.expiresAt <= Date.now())) throw new HostError('conflict');
-      const admitted = state.admitCommand(device.deviceId, requestId, command.operation, payloadHash, command.workspaceId);
+      const admitted = state.admitCommand(device.deviceId, requestId, command.operation, payloadHash, command.workspaceId, command.operation === 'create' ? undefined : command.sessionId);
       if (!admitted.fresh) { sendJson(res, admitted.httpStatus, admitted.receipt); return; }
       admittedHere = true;
       if (command.operation === 'prompt') correlationCache.delete(device.deviceId);
@@ -979,7 +1097,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
       }
     }
     if (req.method === 'DELETE' && url.pathname === '/v1/device') {
-      state.revokeDevice(device.deviceId); await Promise.all([...cleanups]); res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return;
+      state.revokeDevice(device.deviceId, () => { signal.throwIfAborted(); freshDevice(device.deviceId); }); await Promise.all([...cleanups]); res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return;
     }
     throw new HostError('not_found');
   }
@@ -1022,7 +1140,9 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     if (!device) return refuse(401, 'Unauthorized');
     let relay: DshRelay;
     try { relay = ownerRelay(device); } catch (error) { return refuse(publicError(error).status, 'Refused'); }
-    if (!relay.upgrade(req, socket, head, url)) refuse(404, 'Not Found');
+    const access = trackRelay(device.deviceId, controls);
+    socket.once('close', access.close);
+    if (!relay.upgrade(req, socket, head, url, access)) refuse(404, 'Not Found');
   });
   server.on('clientError', (_error, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); });
   const host: MobileHostServer = {
@@ -1040,7 +1160,7 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
         claimed = true;
         await files.startup(await workspaceSource.list());
         const sources = adapter.notifications?.();
-        if (sources) { notifications = new NotificationFeed(state, sources); await notifications.start(); }
+        if (sources) { notifications = new NotificationFeed(state, sources, undefined, undefined, allowsWorkspace); await notifications.start(); }
         // A hot reload starts this companion while the previous one is still closing: wait for its port (15 s).
         for (let waited = 0; ; waited += 300) {
           const error = await new Promise<NodeJS.ErrnoException | undefined>(resolve => {
@@ -1060,15 +1180,16 @@ export async function createHostServer(options: HostServerOptions): Promise<Mobi
     },
     async close() {
       if (closing) return;
+      clearInterval(ownerSweep); for (const controller of owners.keys()) controller.abort();
       closing = true; pumpUploads(); shutdown.abort(); clearInterval(uploadSweep); for (const id of uploads.keys()) removeUpload(id);
       await Promise.all([...cleanups]).catch(() => {}); await files.close().catch(() => {});
       await notifications?.close();
       await tailcat?.close();
       for (const stream of streams) stream.stop();
-      onRevoke();
+      onRevoke(); onGrant();
       // A host stop must not cancel upstream work. Preserve all in-flight outcomes as uncertain
       // before closing SQLite; completion handlers observe closing and never access a closed DB.
-      for (const operation of dispatches.values()) state.finishCommand(operation.deviceId, operation.requestId, 'uncertain', { error: { code: 'delivery_uncertain', message: 'Delivery could not be confirmed. Do not automatically resend this action.' }, httpStatus: 202 });
+      for (const operation of dispatches.values()) state.finishCommand(operation.deviceId, operation.requestId, 'uncertain', { error: { code: 'delivery_uncertain', message: 'Delivery could not be confirmed. Do not automatically resend this action.' }, httpStatus: 202 }, machine);
       if (server.listening) await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
       if (claimed) { state.releaseRuntime(); claimed = false; }
       if (!options.state) state.close();

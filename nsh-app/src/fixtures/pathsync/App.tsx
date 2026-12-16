@@ -14,7 +14,7 @@ function App() {
     <View class="flex-1 bg-background pt-[60px]">
       <View testID="home"><ConnectionBar always /></View>
       {/* Settings opens once the link is known, as in the app (it is under the chats page). */}
-      <If when={settings()}><Scroll class="flex-1" testID="settings"><SettingsPage onDiagnostics={() => {}} /></Scroll></If>
+      <If when={settings()}><Scroll class="flex-1" testID="settings"><SettingsPage onDiagnostics={() => {}} onAppUpdate={() => {}} /></Scroll></If>
     </View>
   )
 }

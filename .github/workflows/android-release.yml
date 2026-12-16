@@ -71,6 +71,14 @@ jobs:
           echo "adc5c71e547c9901462208b50630548b3ae618b53555c581937a1d5c4e05eda6  $RUNNER_TEMP/nsh-android.zip" | sha256sum -c -
           mkdir -p "$NSH_HOME/embed/android"
           unzip -j "$RUNNER_TEMP/nsh-android.zip" '*/nsh.aar' -d "$NSH_HOME/embed/android"
+      - name: Pin the published companion before building the APK
+        shell: bash
+        run: |
+          version=$(node -p "require('./nsh-app/nsh.json').version")
+          # 0.1.26 predates the pin and keeps its original publish order.
+          if [[ "$version" != '0.1.26' ]]; then
+            node tools/required-companion.mjs write && node tools/required-companion.mjs check
+          fi
       - name: Build Tailcat, app and shell tests without signing secrets
         shell: bash
         run: |

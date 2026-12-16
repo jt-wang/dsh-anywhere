@@ -113,6 +113,7 @@ export const ZH: Strings = {
   dsh: {
     'client/subagent-controls-unverified': '此 DSH 版本暂不支持手机发送子代理消息或停止子代理。请更新 DSH Anywhere。',
     'session/fork-unavailable': '当前会话没有已结束的轮次',
+    'session/model-unavailable': '电脑上没有这个模型，请换一个。',
     'session/migration-required': '请先在电脑上打开原会话完成迁移，再创建分支',
     'directory-picker/outside-home': '手机只能打开主目录和工作区中的文件夹。',
     'directory-picker/not-found': '此文件夹已不存在。', 'directory-picker/not-directory': '这不是文件夹。',

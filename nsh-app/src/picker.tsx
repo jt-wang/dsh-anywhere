@@ -7,12 +7,29 @@ import { dsh } from './state.ts'
 import { readable, S } from './strings.ts'
 import { BottomSheet, DropdownButton, Grabber, haptic, sheetBottom, sheetMax } from './ui.tsx'
 
-let cached: Catalog | undefined
+export const modelCatalog = signal<Catalog | undefined>(undefined)
+let loadingCatalog: Promise<void> | undefined
+
+// DSH 0.3.0 moved the model catalog from session/modelCatalog to models/catalog.
+export async function fetchModelCatalog(): Promise<Catalog> {
+  try { return catalogOf(await dsh().rpc('session/modelCatalog', {})) }
+  catch (first) {
+    try { return catalogOf(await dsh().rpc('models/catalog', {})) }
+    catch { throw first }
+  }
+}
+
+export async function loadModelCatalog({ refresh = false } = {}): Promise<void> {
+  if (!refresh && modelCatalog()) return
+  return loadingCatalog ??= fetchModelCatalog()
+    .then(value => { modelCatalog.set(value) })
+    .finally(() => { loadingCatalog = undefined })
+}
 
 export function ModelPicker(props: { sessionId: string; selection: () => Selection | undefined; onSelected: (s: Selection) => void; onError: (message: string) => void }) {
-  const catalog = signal<Catalog>(cached ?? { groups: [] })
+  const catalog = () => modelCatalog() ?? { groups: [] }
   const open = signal(false)
-  const load = async () => { try { cached = catalogOf(await dsh().rpc('session/modelCatalog', {})); catalog.set(cached) } catch (e) { props.onError(readable(e)) } }
+  const load = (refresh = false) => loadModelCatalog({ refresh }).catch(e => props.onError(readable(e)))
   const team = signal<TeamMode | undefined>(undefined)
   const teamBusy = signal(false)
   const teamReadError = signal('')
@@ -39,7 +56,7 @@ export function ModelPicker(props: { sessionId: string; selection: () => Selecti
   }
   const teamEnabled = () => { const t = team(); return t?.kind === 'available' && t.enabled }
   const teamFailure = () => { const t = team(); return t?.kind === 'available' && t.failure !== undefined }
-  if (!cached) load()
+  if (!modelCatalog()) load()
   const current = () => props.selection() ?? catalog().default
   const choose = async (s: Selection) => {
     haptic('tick')
@@ -58,7 +75,7 @@ export function ModelPicker(props: { sessionId: string; selection: () => Selecti
   const efforts = () => findModel(catalog(), current())?.efforts ?? []
   return (
     <>
-      <DropdownButton testID="model" accessibilityLabel={S.model} onPress={() => { open.set(true); load(); refreshTeam() }} label={modelLabel(catalog(), current()) || S.model} />
+      <DropdownButton testID="model" accessibilityLabel={S.model} onPress={() => { open.set(true); load(true); refreshTeam() }} label={modelLabel(catalog(), current()) || S.model} />
       <BottomSheet open={open()} onOpenChange={(e) => open.set(e.open)}>
         <View class="pt-3" style={{ maxHeight: sheetMax(640), paddingBottom: sheetBottom() }} testID="model-sheet">
           <Grabber />

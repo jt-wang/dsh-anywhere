@@ -58,12 +58,12 @@ export function Icon(props: { name: IconName; size?: IconSize; class?: string })
 /** The chevron after a label (a dropdown, a disclosure, a row that opens): drawn edge to edge in its frame, so the gap
  * and padding around it are the space a person sees; 0.6 of the label's font size wide, its stroke about as heavy as
  * the label's stems (1.4 of 10 units at that width), in the label's colour. */
-export function Chevron(props: { dir: 'down' | 'up' | 'right'; font: number; class?: string; onLayout?: (e: { bounds: Bounds }) => void }) {
+export function Chevron(props: { dir: 'down' | 'up' | 'right'; font: number; class?: string; testID?: string; onLayout?: (e: { bounds: Bounds }) => void }) {
   const long = Math.round(props.font * 0.6 * 2) / 2, short = Math.round(long * 0.6 * 10) / 10
   const down = props.dir !== 'right'
   return (
     <View onLayout={props.onLayout} style={{ width: down ? long : short, height: down ? short : long }}>
-      <Image src={down ? disclosureDown : disclosureRight} style={{ width: down ? long : short, height: down ? short : long, transform: props.dir === 'up' ? 'rotate(180deg)' : 'none' }} class={props.class ?? 'tint-muted-foreground'} />
+      <Image testID={props.testID} src={down ? disclosureDown : disclosureRight} style={{ width: down ? long : short, height: down ? short : long, transform: props.dir === 'up' ? 'rotate(180deg)' : 'none' }} class={props.class ?? 'tint-muted-foreground'} />
     </View>
   )
 }
@@ -147,7 +147,7 @@ export function Grabber() { return <View class="self-center w-8 h-1 rounded-full
 export type Haptic = 'tick' | 'press' | 'confirm' | 'reject' | 'threshold' | 'unthreshold'
 export const haptic = (kind: Haptic) => { host.call('haptic', { kind }).catch(() => {}) }
 
-export interface SheetAction { id: string; label: string; icon?: IconName; destructive?: boolean; /** A setting that is on: a check after it. */ checked?: boolean }
+export interface SheetAction { id: string; label: string; detail?: string; icon?: IconName; destructive?: boolean; /** A setting that is on: a check after it. */ checked?: boolean }
 interface Asked { title?: string; message?: string; actions: SheetAction[]; resolve: (id: string | undefined) => void }
 const asked = signal<Asked | undefined>(undefined)
 const shown = signal(false)
@@ -174,9 +174,10 @@ export function ActionSheetHost() {
         </If>
         {(asked()?.actions ?? []).map((a) => (
           <View role="button" testID={`action-${a.id}`} onPress={() => { haptic('tick'); answer(a.id) }}
-            class="flex-row items-center gap-[14px] mx-2 px-3 h-[52px] rounded-[12px] active:bg-secondary transition-colors duration-150">
+            class={`flex-row items-center gap-[14px] mx-2 px-3 ${a.detail ? 'min-h-[52px] py-[8px]' : 'h-[52px]'} rounded-[12px] active:bg-secondary transition-colors duration-150`}>
             {a.icon ? <Icon name={a.icon} size={20} class={a.destructive ? 'tint-destructive' : 'tint-foreground'} /> : null}
-            <Text class={`flex-1 text-[15px] ${a.destructive ? 'text-destructive' : 'text-foreground'}`}>{a.label}</Text>
+            {a.detail ? <View class="flex-1"><Text class={`text-[15px] ${a.destructive ? 'text-destructive' : 'text-foreground'}`}>{a.label}</Text><Text class="text-muted-foreground text-[13px] leading-[18px] line-clamp-1">{a.detail}</Text></View>
+              : <Text class={`flex-1 text-[15px] ${a.destructive ? 'text-destructive' : 'text-foreground'}`}>{a.label}</Text>}
             {a.checked ? <View testID={`action-${a.id}-on`}><Icon name="check" size={18} /></View> : null}
           </View>
         ))}

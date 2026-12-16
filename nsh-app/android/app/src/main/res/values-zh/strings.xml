@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="channel_updates">App 更新</string>
+    <string name="update_available">DSH Anywhere %1$s 可以更新了</string>
+    <string name="update_available_internal">DSH Anywhere 内部测试版 %1$s 可以更新了</string>
+    <string name="update_open_body">点按查看更新。</string>
+    <string name="update_ready">DSH Anywhere %1$s 已下载</string>
+    <string name="update_ready_internal">DSH Anywhere 内部测试版 %1$s 已下载</string>
+    <string name="update_install_body">点按安装。</string>
     <string name="done">完成</string>
-    <string name="app_label">DSH</string>
+    <string name="app_label">DSH Anywhere</string>
     <string name="channel_answers">回答已完成</string>
     <string name="channel_decisions">智能体需要你做决定</string>
     <string name="channel_watching">在后台持续关注</string>

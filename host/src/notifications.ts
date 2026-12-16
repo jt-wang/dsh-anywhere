@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { HostError } from './errors.ts';
 import { allowsWorkspace, HostState } from './state.ts';
+import type { Check } from './types.ts';
 
 export type Coverage = 'initializing' | 'ready' | 'degraded';
 export interface NotificationSource { seq: number; type: string; time: number; turn?: number; completed?: boolean }
@@ -41,6 +42,7 @@ export class NotificationFeed {
   private readonly source: NotificationSources;
   private readonly key: string;
   private readonly lifetime = new AbortController();
+  private readonly machine: Check = () => { this.lifetime.signal.throwIfAborted(); };
   private watermarks: Record<string, SourceState> = {};
   private queue: { id: string; event: NotificationSource }[] = [];
   private work: Promise<void> = Promise.resolve();
@@ -79,7 +81,7 @@ export class NotificationFeed {
   private degrade(reason: string): void {
     const diagnostic = this.state.readNotificationState<{ counts: Record<string, number> }>('diagnostics') ?? { counts: {} };
     diagnostic.counts[reason] = (diagnostic.counts[reason] ?? 0) + 1;
-    this.state.writeNotificationState('diagnostics', { ...diagnostic, lastReason: reason, lastAt: Date.now(), queueDepth: this.queue.length });
+    this.state.writeNotificationState('diagnostics', { ...diagnostic, lastReason: reason, lastAt: Date.now(), queueDepth: this.queue.length }, this.machine);
     const previous = this.coverage; this.coverage = 'degraded'; this.coverageRevision++; this.recoveryScan = true;
     if (previous !== this.coverage) this.changed();
   }
@@ -88,11 +90,13 @@ export class NotificationFeed {
   private readonly emissions = new Map<string, { count: number; until: number }>();
   private readonly baselineBudgetMs: number;
   private readonly readMs: number;
-  constructor(state: HostState, source: NotificationSources, baselineBudgetMs = 10_000, readMs = 10_000) {
+  private readonly canRead: (ids:readonly string[],workspace:string,session?:string)=>boolean;
+  constructor(state: HostState, source: NotificationSources, baselineBudgetMs = 10_000, readMs = 10_000, canRead: NotificationFeed['canRead'] = allowsWorkspace) {
+    this.canRead = canRead;
     this.baselineBudgetMs = baselineBudgetMs; this.readMs = readMs;
     this.state = state; this.source = source;
     this.key = state.readNotificationState<string>('cursor-key') ?? randomBytes(32).toString('base64url');
-    state.writeNotificationState('cursor-key', this.key);
+    state.writeNotificationState('cursor-key', this.key, this.machine);
   }
   async start(): Promise<void> {
     this.dispose = this.source.subscribe((id, event) => {
@@ -143,7 +147,7 @@ export class NotificationFeed {
           this.watermarks[session.id] = { seq: queued.length ? Math.min(...queued) - 1 : evidence.cursor, ...(evidence.pending ? { attentionId: this.watermarks[session.id]?.attentionId ?? randomUUID() } : {}) };
         }
         if (pendingBefore !== this.pendingCut()) this.resetJournals();
-        this.state.writeNotificationState('producer', this.watermarks);
+        this.state.writeNotificationState('producer', this.watermarks, this.machine);
         this.coverage = this.coverage === 'degraded' ? 'degraded' : 'ready'; this.changed();
       } catch { if (!activation.signal.aborted) { this.degrade('baseline_failed'); this.resetJournals(); } }
       finally { scope.end(); if (this.activation === activation && !activation.signal.aborted) { this.baselineReady = true; this.initializing = false; this.schedule(); } }
@@ -253,7 +257,7 @@ export class NotificationFeed {
     }
     if (!gap && event.type === 'turn/end' && event.completed && proof.completed.some(e => e.turn === event.turn && e.sourceSeq === event.seq)) this.emit(proof, event, 'answer-finished');
     this.watermarks[id] = { ...current, seq: event.seq };
-    this.state.writeNotificationStates([['producer', this.watermarks], ...[...this.batch].map(([deviceId, journal]): [string, unknown] => ['device:' + deviceId, journal])]);
+    this.state.writeNotificationStates([['producer', this.watermarks], ...[...this.batch].map(([deviceId, journal]): [string, unknown] => ['device:' + deviceId, journal])], this.machine);
     if (this.batch.size) {
       if (process.env.DSH_ANYWHERE_NOTIFICATION_TRACE === '1') for (const journal of this.batch.values()) for (const item of journal.items.filter(e => e.sessionId === id && e.sourceSeq === event.seq))
         notificationTrace('journal_committed', { event: createHash('sha256').update(item.eventId).digest('hex').slice(0, 12), seq: item.sequence });
@@ -332,7 +336,7 @@ export class NotificationFeed {
         if (skipped && skipped.last <= seq) this.skipped.delete(session.id);
         else if (skipped && skipped.first <= seq) skipped.first = seq + 1;
       }
-      this.state.writeNotificationState('producer', this.watermarks);
+      this.state.writeNotificationState('producer', this.watermarks, this.machine);
       if (!this.baselineReady) { this.baselineReady = true; this.degrade('baseline_incomplete'); }
       if (this.coverage === 'degraded' && revision === this.coverageRevision && !this.recoveryScan && !this.recoveryPending.size && !this.lazyRetry.size && !this.overflow && !this.queue.length && !budget.aborted) { this.coverage = 'ready'; this.changed(); }
     } finally { scope.end(); }
@@ -345,16 +349,16 @@ export class NotificationFeed {
     if (!this.state.getDevice(deviceId)) throw new HostError('unauthorized');
     return this.batch?.get(deviceId) ?? this.state.readNotificationState<Journal>('device:' + deviceId) ?? { epoch: randomUUID(), sequence: -1, settings: { revision: 0, enabled: false, projects: [], chats: [] }, items: [] };
   }
-  private save(deviceId: string, journal: Journal): void { if (this.batch) this.batch.set(deviceId, journal); else this.state.writeNotificationState('device:' + deviceId, journal); }
+  private save(deviceId: string, journal: Journal): void { if (this.batch) this.batch.set(deviceId, journal); else this.state.writeNotificationState('device:' + deviceId, journal, this.machine); }
   pruneSettings(deviceId: string, workspaceIds: ReadonlySet<string>, sessions: { id: string; workspaceId: string }[]): NotificationSettings {
     const j = this.journal(deviceId), d = this.state.getDevice(deviceId)!;
-    const projects = j.settings.projects.filter(p => workspaceIds.has(p.workspaceId) && allowsWorkspace(d.grants.readWorkspaceIds, p.workspaceId));
-    const chats = j.settings.chats.filter(c => sessions.some(s => s.id === c.sessionId && workspaceIds.has(s.workspaceId) && allowsWorkspace(d.grants.readWorkspaceIds, s.workspaceId)));
+    const projects = j.settings.projects.filter(p => workspaceIds.has(p.workspaceId) && this.canRead(d.grants.readWorkspaceIds, p.workspaceId));
+    const chats = j.settings.chats.filter(c => sessions.some(s => s.id === c.sessionId && workspaceIds.has(s.workspaceId) && this.canRead(d.grants.readWorkspaceIds, s.workspaceId, s.id)));
     if (projects.length !== j.settings.projects.length || chats.length !== j.settings.chats.length) j.settings = { ...j.settings, revision: j.settings.revision + 1, projects, chats };
     this.save(deviceId, j); return j.settings;
   }
   settings(deviceId: string): NotificationSettings { const j = this.journal(deviceId); this.save(deviceId, j); return j.settings; }
-  putSettings(deviceId: string, input: unknown): NotificationSettings {
+  putSettings(deviceId: string, input: unknown, check: Check): NotificationSettings {
     const b = input as Record<string, unknown>;
     if (!b || Object.keys(b).some(k => !['expectedRevision', 'enabled', 'projects', 'chats'].includes(k)) || !Number.isSafeInteger(b.expectedRevision) || (b.expectedRevision as number) < 0 || typeof b.enabled !== 'boolean') throw new HostError('invalid_request');
     for (const [name, field, max] of [['projects', 'workspaceId', 100], ['chats', 'sessionId', 256]] as const) {
@@ -371,7 +375,7 @@ export class NotificationFeed {
       j.settings = { revision: j.settings.revision + 1, ...policy };
       if (!policy.enabled) j.items = [];
     }
-    this.save(deviceId, j);
+    this.state.writeNotificationState('device:' + deviceId, j, check);
     if (!this.enabledDevices() || !hadEnabled) {
       this.activation?.abort(); this.activation = undefined; this.activated = false; this.initializing = false; this.baselineReady = false;
       this.queue = []; this.skipped.clear(); this.skippedEvicted = false; this.lazyIdle = []; this.lazyRetry.clear();
@@ -388,7 +392,7 @@ export class NotificationFeed {
   private emit(proof: NotificationEvidence, source: NotificationSource, kind: NotificationEvent['kind'], attentionId?: string): void {
     if (!this.emissionAllowed('host', 1000) || !this.emissionAllowed('session:' + proof.sessionId, 30)) { this.degrade('emission_rate_limit'); this.resetJournals(); return; }
     for (const device of this.state.listDevices()) {
-      if (!this.state.getDevice(device.deviceId) || !allowsWorkspace(device.grants.readWorkspaceIds, proof.workspaceId)) continue;
+      if (!this.state.getDevice(device.deviceId) || !this.canRead(device.grants.readWorkspaceIds, proof.workspaceId, proof.sessionId)) continue;
       const j = this.journal(device.deviceId), s = j.settings;
       if (!s.enabled || !(s.chats.find(c => c.sessionId === proof.sessionId)?.enabled ?? s.projects.find(p => p.workspaceId === proof.workspaceId)?.enabled ?? true)) continue;
       if (j.items.some(e => e.sessionId === proof.sessionId && e.sourceSeq === source.seq && e.kind === kind)) continue;
@@ -448,8 +452,8 @@ export class NotificationFeed {
       const allowed = new Map(list.map(s => [s.id, s.workspaceId]));
       const device = this.state.getDevice(deviceId); if (!device) throw new HostError('unauthorized');
       const scope = createHash('sha256').update(JSON.stringify([device.grants.readWorkspaceIds, j.settings])).digest('hex');
-      const currentAttention = Object.keys(this.watermarks).filter(id => !!this.watermarks[id]?.attentionId && allowed.has(id) && allowsWorkspace(device.grants.readWorkspaceIds, allowed.get(id)!));
-      if ((j.scope && j.scope !== scope) || j.attentionSessions?.some(id => !allowed.has(id) || !allowsWorkspace(device.grants.readWorkspaceIds, allowed.get(id)!))) { j.epoch = randomUUID(); resetRequired = true; }
+      const currentAttention = Object.keys(this.watermarks).filter(id => !!this.watermarks[id]?.attentionId && allowed.has(id) && this.canRead(device.grants.readWorkspaceIds, allowed.get(id)!, id));
+      if ((j.scope && j.scope !== scope) || j.attentionSessions?.some(id => !allowed.has(id) || !this.canRead(device.grants.readWorkspaceIds, allowed.get(id)!, id))) { j.epoch = randomUUID(); resetRequired = true; }
       j.scope = scope; j.attentionSessions = currentAttention.slice(0,1000);
       j.items = j.items.filter(e => e.occurredAt > Date.now() - RETENTION); this.save(deviceId, j);
       // A commit during point lookups is left for the coalesced next page; never
@@ -460,16 +464,16 @@ export class NotificationFeed {
       for (const e of candidates) {
         if (examined++ >= 400 || items.length >= limit) break;
         sequence = e.sequence;
-        if (e.occurredAt <= Date.now() - RETENTION || allowed.get(e.sessionId) !== e.workspaceId || !allowsWorkspace(device.grants.readWorkspaceIds, e.workspaceId)) continue;
+        if (e.occurredAt <= Date.now() - RETENTION || allowed.get(e.sessionId) !== e.workspaceId || !this.canRead(device.grants.readWorkspaceIds, e.workspaceId, e.sessionId)) continue;
         items.push(e);
       }
       // Reset is a current-state cut, not history replay. Phone cancels its old attention alerts.
-      const pending = resetRequired && j.settings.enabled ? Object.entries(this.watermarks).filter(([id, s]) => s.attentionId && allowed.has(id) && allowsWorkspace(device.grants.readWorkspaceIds, allowed.get(id)!) && (j.settings.chats.find(c => c.sessionId === id)?.enabled ?? j.settings.projects.find(p => p.workspaceId === allowed.get(id))?.enabled ?? true)).slice(0,1000).map(([sessionId, s]) => ({ sessionId, workspaceId: allowed.get(sessionId)!, attentionId: s.attentionId! })) : [];
+      const pending = resetRequired && j.settings.enabled ? Object.entries(this.watermarks).filter(([id, s]) => s.attentionId && allowed.has(id) && this.canRead(device.grants.readWorkspaceIds, allowed.get(id)!, id) && (j.settings.chats.find(c => c.sessionId === id)?.enabled ?? j.settings.projects.find(p => p.workspaceId === allowed.get(id))?.enabled ?? true)).slice(0,1000).map(([sessionId, s]) => ({ sessionId, workspaceId: allowed.get(sessionId)!, attentionId: s.attentionId! })) : [];
       const page = { version: 1, epoch: j.epoch, items, pending, nextCursor: this.cursor(deviceId, j.epoch, sequence), hasMore: sequence < j.sequence, resetRequired, coverage: this.coverage };
       if (currentAttention.length > 1000) { this.degrade('attention_limit'); page.coverage = 'degraded'; }
       if (Buffer.byteLength(JSON.stringify(page)) > 128 * 1024 - 512) throw new HostError('payload_too_large');
       return page;
     } finally { read.end(); }
   }
-  async close(): Promise<void> { this.lifetime.abort(); this.listeners.clear(); this.dispose?.(); if (this.timer) clearInterval(this.timer); await this.work; await Promise.all(this.lanes.values()); }
+  async close(): Promise<void> { this.activation?.abort(); this.lifetime.abort(); this.listeners.clear(); this.dispose?.(); if (this.timer) clearInterval(this.timer); await this.work; await Promise.all(this.lanes.values()); }
 }

@@ -116,6 +116,7 @@ export const ES: Strings = {
   dsh: {
     'client/subagent-controls-unverified': 'Los controles de subagentes no están disponibles para esta versión de DSH. Actualiza DSH Anywhere.',
     'session/fork-unavailable': 'Este chat no tiene ningún turno completado',
+    'session/model-unavailable': 'Este modelo no está disponible en tu computadora. Elige otro.',
     'session/migration-required': 'Abre el chat original en la computadora para completar la migración antes de crear una rama.',
     'directory-picker/outside-home': 'El teléfono solo abre carpetas dentro de tu carpeta de inicio y tus espacios de trabajo.',
     'directory-picker/not-found': 'Esta carpeta ya no existe.', 'directory-picker/not-directory': 'Esto no es una carpeta.',

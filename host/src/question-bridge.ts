@@ -1,12 +1,13 @@
 import { HostError } from './errors.ts';
 import { questionsOf, validateAnswer } from './phone.ts';
 import type { PendingQuestion, QuestionAnswer } from './phone.ts';
+import type { Check } from './types.ts';
 
 export interface QuestionServices {
   answer(agent: unknown, callId: string, answer: QuestionAnswer): boolean;
 }
 export interface QuestionBridge {
-  answer(sessionId: string, callId: string, answer: QuestionAnswer): boolean;
+  answer(sessionId: string, callId: string, answer: QuestionAnswer, check: Check): boolean;
   pending(sessionId: string): PendingQuestion[];
   close(): void;
 }
@@ -37,10 +38,10 @@ export function createQuestionBridge(on: (listener: (request: any, next: () => P
   });
   return {
     pending(sessionId) { return [...pending.values()].filter(p => p.sessionId === sessionId).map(p => p.question); },
-    answer(sessionId, callId, answer) {
+    answer(sessionId, callId, answer, check) {
       const key = JSON.stringify([sessionId, callId]), entry = pending.get(key);
       if (!entry) return false;
-      validateAnswer(entry.question, answer); pending.delete(key); entry.resolve(answer); return true;
+      validateAnswer(entry.question, answer); check(); pending.delete(key); entry.resolve(answer); return true;
     },
     close() { dispose(); for (const entry of pending.values()) entry.reject(new HostError('unavailable')); pending.clear(); },
   };

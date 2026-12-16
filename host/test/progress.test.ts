@@ -88,6 +88,20 @@ function fakeDsh(t: TestContext) {
   return dsh;
 }
 
+test('revoked configure is not committed by its flush or by the next authorized save', async t => {
+  const dsh = fakeDsh(t), progress = await dsh.start();
+  await progress.configure({ language: 'es' }, () => {});
+  const saved = () => JSON.parse(readFileSync(join(dsh.dir, 'jobs.json'), 'utf8')).settings;
+  const pending = progress.configure({ judge: true }, () => {
+    if (readdirSync(dsh.dir).some(name => name.endsWith('.tmp'))) throw Error('revoked before rename');
+  });
+  const err = await pending.then(() => undefined, (error: Error) => error);
+  assert.deepEqual(saved(), { judge: false, language: 'es' });
+  await progress.configure({ language: 'ja' }, () => {});
+  assert.deepEqual(saved(), { judge: false, language: 'ja' });
+  assert.match(err?.message ?? '', /revoked before rename/);
+});
+
 const jobsOf = (view: ProgressView, sessionId: string): ProgressJob[] => view.projects.flatMap(p => p.jobs).filter(j => j.sessionId === sessionId).sort((a, b) => a.index - b.index);
 const signal = () => AbortSignal.timeout(5000);
 
@@ -105,7 +119,7 @@ test('judging is off until the phone turns it on: every chat is one job and the 
 
 test('the first message never calls the model; a new piece of work starts a new job at its turn', async t => {
   const dsh = fakeDsh(t); const progress = await dsh.start();
-  await progress.configure({ judge: true, language: 'en' });
+  await progress.configure({ judge: true, language: 'en' }, () => {});
   dsh.chat('c1', '/work/acme-api', 'Saved cards endpoint');
   dsh.turn('c1', 'Add a POST /cards endpoint', { reply: 'POST /cards and GET /cards are in.\nDetails follow.' });
   await progress.idle();
@@ -130,7 +144,7 @@ test('the first message never calls the model; a new piece of work starts a new 
 
 test('answers to the agent and goal rounds are never judged; a DSH goal sets the job and its name', async t => {
   const dsh = fakeDsh(t); const progress = await dsh.start();
-  await progress.configure({ judge: true, language: 'en' });
+  await progress.configure({ judge: true, language: 'en' }, () => {});
   dsh.chat('c1', '/work/infra', 'Postgres replica lag');
   dsh.turn('c1', 'Why is the replica lagging?', { reply: 'WAL replay is slow.' });
   dsh.turn('c1', 'us-east-1', { kind: 'user-question-reply', callId: 'call-1', reply: 'Using us-east-1.' });
@@ -145,7 +159,7 @@ test('answers to the agent and goal rounds are never judged; a DSH goal sets the
 
 test('a judgement that fails, times out or answers nonsense counts as the same job; the next message is judged again', async t => {
   const dsh = fakeDsh(t); const progress = await dsh.start({ judgeTimeoutMs: 100 });
-  await progress.configure({ judge: true, language: 'en' });
+  await progress.configure({ judge: true, language: 'en' }, () => {});
   dsh.chat('c1', '/work/web-app', 'Checkout dark mode');
   dsh.turn('c1', 'Add dark mode to checkout', { reply: 'Done.' });
   dsh.answer(async () => { throw new Error('quota'); });
@@ -168,7 +182,7 @@ test('a judgement that fails, times out or answers nonsense counts as the same j
 
 test('while a judgement is out, the newest job says so', async t => {
   const dsh = fakeDsh(t); const progress = await dsh.start();
-  await progress.configure({ judge: true, language: 'en' });
+  await progress.configure({ judge: true, language: 'en' }, () => {});
   dsh.chat('c1', '/work/infra', 'CI cache cleanup');
   dsh.turn('c1', 'Clean the CI cache', { reply: 'Cleaned.' });
   let release!: (text: string) => void;
@@ -184,7 +198,7 @@ test('while a judgement is out, the newest job says so', async t => {
 
 test('the split and the setting are kept in the plugin’s own file and read back after a restart', async t => {
   const dsh = fakeDsh(t); const progress = await dsh.start();
-  await progress.configure({ judge: true, language: 'zh-Hans' });
+  await progress.configure({ judge: true, language: 'zh-Hans' }, () => {});
   dsh.chat('c1', '/work/acme-api', '保存银行卡的接口');
   dsh.turn('c1', '加一个 POST /cards 接口', { reply: '加好了。' });
   dsh.answer(async () => '{"job":"new","title":"排查数据库连接池耗尽问题","sure":true}');
@@ -264,7 +278,7 @@ test('a chat the plugin never heard about is read from its history: one job, spl
 
 test('the judgement sees the folder, earlier jobs, the current job’s requests and the agent’s last reply, on the chat’s own model', async t => {
   const dsh = fakeDsh(t); const progress = await dsh.start();
-  await progress.configure({ judge: true, language: 'en' });
+  await progress.configure({ judge: true, language: 'en' }, () => {});
   dsh.chat('c1', '/work/acme-api', 'Saved cards endpoint');
   dsh.turn('c1', 'Add a POST /cards endpoint that stores a Stripe payment method', { reply: 'POST /cards and GET /cards are in, with 12 tests passing.\nMore.' });
   dsh.turn('c1', 'Rename the field to card_id');
@@ -284,7 +298,7 @@ test('the judgement sees the folder, earlier jobs, the current job’s requests 
 // and no title — or had no entry at all. sessionController.projections() per chat still reads the chat itself.
 test('after a restart, stale list rows (blank, no title) do not hide or unname chats the plugin saw run', async t => {
   const dsh = fakeDsh(t); let progress = await dsh.start();
-  await progress.configure({ judge: true });
+  await progress.configure({ judge: true }, () => {});
   dsh.answer(async input => (input.user.includes('Now rotate') ? '{"job":"new","title":"Rotate the webhook secret","sure":true}' : '{"job":"same","sure":true}'));
   dsh.chat('billing', '/work/acme-api', 'Move billing to the v2');
   dsh.turn('billing', 'Move billing to the v2 API', { reply: 'Moved.' });
@@ -416,7 +430,7 @@ test('a subagent whose first history read is still out when the list marks it ge
 
 test('a side conversation is left out as a subagent is: once a list names it, its record goes and its events read, record and judge nothing', async t => {
   const dsh = fakeDsh(t); const progress = await dsh.start();
-  await progress.configure({ judge: true, language: 'en' });
+  await progress.configure({ judge: true, language: 'en' }, () => {});
   dsh.chat('lead', '/work/acme-api', 'Billing v2'); dsh.turn('lead', 'Plan billing v2', { reply: 'Planned.' });
   dsh.chat('aside', '/work/acme-api', 'Quick question', { origin: 'side' });
   dsh.turn('aside', 'Why is the build slow?', { reply: 'Cache misses.' }); // heard before any list: it gets a record
@@ -448,7 +462,7 @@ test('a side conversation whose first history read is still out when the list na
 test('settings changed while other writes are out all land, and the file stays whole', async t => {
   const dsh = fakeDsh(t); const progress = await dsh.start();
   dsh.chat('c', '/work/acme-api', 'Backfill old invoices'); dsh.turn('c', 'Backfill the old invoices', { reply: 'Done.' }); // a write is due
-  await Promise.all([progress.configure({ judge: true }), progress.configure({ language: 'zh-Hans' })]);
+  await Promise.all([progress.configure({ judge: true }, () => {}), progress.configure({ language: 'zh-Hans' }, () => {})]);
   await progress.idle();
   const file = JSON.parse(readFileSync(join(dsh.dir, 'jobs.json'), 'utf8'));
   assert.deepEqual([file.settings, Object.keys(file.chats)], [{ judge: true, language: 'zh-Hans' }, ['c']]);
@@ -510,7 +524,7 @@ test('the judgement takes the chat’s route from DSH’s modelSelection, also w
   dsh.chat('switched', '/work/web-app', 'Saved cards UI'); dsh.turn('switched', 'Add the saved cards list', { reply: 'Done.' });
   dsh.projections.set('switched', { modelSelection: { lastUsed: { provider: 'deepseek', model: 'deepseek-flash' }, next: { provider: 'deepseek', model: 'deepseek-pro', reasoningEffort: 'high' } } });
   const progress = await dsh.start();
-  await progress.configure({ judge: true });
+  await progress.configure({ judge: true }, () => {});
   await progress.list(signal()); await progress.idle(); // both read from their history, after the restart
   dsh.turn('long', 'Rename the field to card_id'); dsh.turn('switched', 'Now the empty state');
   await progress.idle();
@@ -607,7 +621,7 @@ test('a list after close() neither changes jobs.json nor reads DSH, also when it
 test('a judgement started as close() begins writes nothing after close() returned', { timeout: 20_000 }, async t => {
   const changed: number[] = [];
   for (let hops = 0; hops <= 6; hops++) {
-    const dsh = fakeDsh(t); const progress = await dsh.start(); await progress.configure({ judge: true });
+    const dsh = fakeDsh(t); const progress = await dsh.start(); await progress.configure({ judge: true }, () => {});
     const opening = dsh.sources.opening;
     let open!: () => void; const gate = new Promise<void>(r => { open = r; });
     let closed: Promise<void> | undefined;
@@ -638,7 +652,7 @@ test('a judgement started as close() begins writes nothing after close() returne
 // so the message it was judging was lost from what the chat was asked (`asked`, which later judgements read). close()
 // waits for that judgement; the message counts as the same job and is kept.
 test('a judgement running when close() comes keeps its message, as the same job', { timeout: 10_000 }, async t => {
-  const dsh = fakeDsh(t); const progress = await dsh.start(); await progress.configure({ judge: true });
+  const dsh = fakeDsh(t); const progress = await dsh.start(); await progress.configure({ judge: true }, () => {});
   dsh.chat('c1', '/work/acme-api', 'Saved cards');
   dsh.turn('c1', 'Add a POST /cards endpoint', { reply: 'POST /cards is in.' });
   await progress.idle();

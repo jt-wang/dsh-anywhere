@@ -1,4 +1,5 @@
 import type { SessionModel, ResolvedQuestion, AttachmentRef, PendingQuestion, QueueItem, PhoneCapabilities, ModelCatalog, SessionMutation, PromptOptions, UploadedAttachment } from './phone.ts';
+export type Check = () => undefined;
 export interface WorkspaceConfig { id: string; name: string; path: string }
 export interface Preset { id: string; name: string }
 export interface HostSession {
@@ -35,17 +36,17 @@ export interface HostAdapter {
   snapshot(sessionId: string, signal: AbortSignal): Promise<HostSnapshot>;
   watch(sessionId: string, signal: AbortSignal): AsyncIterable<HostSnapshot>;
   /** Server-authorized identity is checked again inside the adapter before upstream admission. */
-  createSession(input: { workspaceId: string; presetId?: string; requestId: string }, signal: AbortSignal, expectedWorkspaceId: string): Promise<{ sessionId: string }>;
+  createSession(input: { workspaceId: string; presetId?: string; requestId: string }, signal: AbortSignal, expectedWorkspaceId: string, check: Check): Promise<{ sessionId: string }>;
   phoneCapabilities?(): PhoneCapabilities;
   models?(signal: AbortSignal): Promise<ModelCatalog>;
-  mutateSession?(sessionId: string, mutation: SessionMutation, signal: AbortSignal, expectedWorkspaceId: string): Promise<void>;
+  mutateSession?(sessionId: string, mutation: SessionMutation, signal: AbortSignal, expectedWorkspaceId: string, check: Check): Promise<void>;
   reserveFileUploads?(sessionId: string, count: number, signal: AbortSignal, expectedWorkspaceId: string): Promise<FileUploadReservation>;
-  upload?(sessionId: string, input: { data: AsyncIterable<Uint8Array>; size: number; mime: string; name: string; reservation?: FileUploadReservation }, signal: AbortSignal, expectedWorkspaceId: string): Promise<UploadedAttachment>;
+  upload?(sessionId: string, input: { data: AsyncIterable<Uint8Array>; size: number; mime: string; name: string; reservation?: FileUploadReservation }, signal: AbortSignal, expectedWorkspaceId: string, check: Check): Promise<UploadedAttachment>;
   file?(sessionId: string, attachmentId: string, signal: AbortSignal, expectedWorkspaceId: string): Promise<{ data: Uint8Array; ref: AttachmentRef }>;
   image?(sessionId: string, attachmentId: string, signal: AbortSignal, expectedWorkspaceId: string): Promise<{ data: Uint8Array; ref: AttachmentRef }>;
-  prompt(sessionId: string, text: string, requestId: string, signal: AbortSignal, expectedWorkspaceId: string, options?: PromptOptions): Promise<void>;
+  prompt(sessionId: string, text: string, requestId: string, signal: AbortSignal, expectedWorkspaceId: string, options: PromptOptions | undefined, check: Check): Promise<void>;
   /** Conservative observed-cursor guard; upstream cancellation remains session-wide at admission. */
-  cancel(sessionId: string, signal: AbortSignal, expectedCursor: number, expectedWorkspaceId: string): Promise<void>;
+  cancel(sessionId: string, signal: AbortSignal, expectedCursor: number, expectedWorkspaceId: string, check: Check): Promise<void>;
 }
 export type CommandStatus = 'pending' | 'accepted' | 'rejected' | 'uncertain';
 export interface CommandReceipt {

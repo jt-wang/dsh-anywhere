@@ -119,12 +119,17 @@ jobs:
       # one Mac is enough for the relay's logic.
       - name: A phone updates, turns off and uninstalls DSH Anywhere and DSH keeps running
         if: matrix.helper == 'darwin-arm64'
-        run: node --no-warnings host/test/self-change-e2e.mjs "$RUNNER_TEMP/pack/dsh-anywhere.tgz" "$RUNNER_TEMP/dsh" --from 0.8.7 --from current 2>&1 | tee "$RUNNER_TEMP/self-change.log"
-      # The same update from 0.8.7 while another process holds the companion's database for 1.5 s: the check
-      # must wait for it, not fail with "database is locked".
-      - name: The update from 0.8.7 waits out a held database lock
+        run: node --no-warnings host/test/self-change-e2e.mjs "$RUNNER_TEMP/pack/dsh-anywhere.tgz" "$RUNNER_TEMP/dsh" --from oldest --from current 2>&1 | tee "$RUNNER_TEMP/self-change.log"
+      # Remote update: this build numbered 0.8.14 updates itself to the published 0.8.15 from npm with npm's integrity, and
+      # writes nothing once DSH has stopped it; it refuses a view-only phone, a wrong pin and a registry set for @jt-wang.
+      - name: A phone updates DSH Anywhere to the app's pinned version, and every refusal holds
         if: matrix.helper == 'darwin-arm64'
-        run: node --no-warnings host/test/self-change-e2e.mjs "$RUNNER_TEMP/pack/dsh-anywhere.tgz" "$RUNNER_TEMP/dsh" --from 0.8.7 --action update --hold-lock 1500 2>&1 | tee -a "$RUNNER_TEMP/self-change.log"
+        run: node --no-warnings host/test/self-change-e2e.mjs "$RUNNER_TEMP/pack/dsh-anywhere.tgz" "$RUNNER_TEMP/dsh" --from current --action self-update --action override 2>&1 | tee -a "$RUNNER_TEMP/self-change.log"
+      # The same update from the oldest (0.8.7 on DSH 0.2.2) while another process holds the companion's database for 1.5 s: the check
+      # must wait for it, not fail with "database is locked".
+      - name: The update from the oldest companion waits out a held database lock
+        if: matrix.helper == 'darwin-arm64'
+        run: node --no-warnings host/test/self-change-e2e.mjs "$RUNNER_TEMP/pack/dsh-anywhere.tgz" "$RUNNER_TEMP/dsh" --from oldest --action update --hold-lock 1500 2>&1 | tee -a "$RUNNER_TEMP/self-change.log"
       # The pairing as the computer and the phone saw it (statuses and emoji only; no key, token or address is printed).
       - name: Keep the pairing log
         if: always()

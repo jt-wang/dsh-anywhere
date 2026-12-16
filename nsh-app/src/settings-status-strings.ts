@@ -1,7 +1,7 @@
 const en = {
   terminalsName: 'terminals', foldersName: 'folders on your computer', pluginsName: 'the plugins on your computer',
   pluginsOld: 'This DSH Desktop can’t manage plugins from a phone', pluginsOldBody: 'Update DSH Desktop on your computer to 0.2.2 or later.',
-  recognition: 'Speech recognition', recognitionLanguage: 'Recognition language', downloadSource: 'Download source', automatic: 'Automatic', speechProvider: 'Speech provider', speechModel: 'Speech model', downloadAction: 'Download', cancelPreparation: 'Cancel preparation', speechReady: 'Ready',
+  recognition: 'Speech recognition', recognitionLanguage: 'Recognition language', automatic: 'Automatic', speechProvider: 'Speech provider', speechModel: 'Speech model', downloadAction: 'Download', cancelPreparation: 'Cancel preparation', speechReady: 'Ready',
   accountOff: 'This computer’s DSH doesn’t offer account details', unavailable: 'This computer’s DSH doesn’t offer {name}', rowFailed: 'Couldn’t load', readFailedBody: 'Your computer answered with an error. Try again.',
   loading: 'Reading your computer…', off: '{name} is off on your computer', cuaBody: 'DSH’s Computer use plugin isn’t running on your computer, so there’s nothing to show yet. Turn it on here; you’ll then approve screen access on the computer.',
   voiceBody: 'Your computer turns your speech into text with DSH’s Voice input plugin, which is off. Turn it on here; the free speech model downloads next.',
@@ -19,7 +19,7 @@ type Words = Record<keyof typeof en, string>
 const zh: Words = {
   terminalsName: '终端', foldersName: '电脑上的文件夹', pluginsName: '电脑上的插件',
   pluginsOld: '此版本的 DSH Desktop 不支持从手机管理插件', pluginsOldBody: '请在电脑上将 DSH Desktop 更新到 0.2.2 或更高版本。',
-  recognition: '语音识别', recognitionLanguage: '识别语言', downloadSource: '下载源', automatic: '自动', speechProvider: '语音识别服务', speechModel: '语音模型', downloadAction: '下载', cancelPreparation: '取消准备', speechReady: '已就绪',
+  recognition: '语音识别', recognitionLanguage: '识别语言', automatic: '自动', speechProvider: '语音识别服务', speechModel: '语音模型', downloadAction: '下载', cancelPreparation: '取消准备', speechReady: '已就绪',
   accountOff: '这台电脑上的 DSH 不提供账号详情', unavailable: '这台电脑上的 DSH 不提供“{name}”', rowFailed: '加载失败', readFailedBody: '电脑返回了错误，请重试。',
   loading: '正在读取电脑…', off: '电脑上的“{name}”已关闭', cuaBody: '电脑上的 DSH“电脑使用”插件未运行，暂时没有可显示的设置。在这里开启后，再到电脑上批准屏幕访问。', voiceBody: '电脑通过 DSH 的“语音输入”插件将语音转为文字。插件已关闭，在这里开启后即可下载免费语音模型。',
   desktop: '请在 DSH Desktop 的“插件”中开启。这部手机只能查看。', enable: '开启电脑使用', enabling: '正在开启…', restart: '电脑使用已开启。请在电脑上重启 DSH Desktop，然后重新检查。', missing: '此版本没有电脑使用插件。需要 macOS 或 Windows，以及 DSH 0.2.2 或更高版本。', enableFailed: '电脑未能开启插件。请重试，或在 DSH Desktop 的“插件”中开启。',
@@ -35,7 +35,7 @@ const zh: Words = {
 const hant: Words = {
   terminalsName: '終端機', foldersName: '電腦上的資料夾', pluginsName: '電腦上的外掛',
   pluginsOld: '此版本的 DSH Desktop 不支援從手機管理外掛', pluginsOldBody: '請在電腦上將 DSH Desktop 更新至 0.2.2 或更新版本。',
-  recognition: '語音辨識', recognitionLanguage: '辨識語言', downloadSource: '下載來源', automatic: '自動', speechProvider: '語音辨識服務', speechModel: '語音模型', downloadAction: '下載', cancelPreparation: '取消準備', speechReady: '已就緒',
+  recognition: '語音辨識', recognitionLanguage: '辨識語言', automatic: '自動', speechProvider: '語音辨識服務', speechModel: '語音模型', downloadAction: '下載', cancelPreparation: '取消準備', speechReady: '已就緒',
   accountOff: '這台電腦上的 DSH 未提供帳號詳細資訊', unavailable: '這台電腦上的 DSH 未提供「{name}」', rowFailed: '載入失敗', readFailedBody: '電腦回傳錯誤，請再試一次。',
   loading: '正在讀取電腦…', off: '電腦上的「{name}」已關閉', cuaBody: '電腦上的 DSH「電腦操作」外掛未執行，目前沒有可顯示的設定。在這裡開啟後，再到電腦上批准螢幕存取。', voiceBody: '電腦透過 DSH 的「語音輸入」外掛將語音轉為文字。外掛已關閉，在這裡開啟後即可下載免費語音模型。',
   desktop: '請在 DSH Desktop 的「外掛」中開啟。這支手機只能檢視。', enable: '開啟電腦操作', enabling: '正在開啟…', restart: '已開啟電腦操作。請在電腦上重新啟動 DSH Desktop，再重新檢查。', missing: '此版本沒有電腦操作外掛。需要 macOS 或 Windows，以及 DSH 0.2.2 或更新版本。', enableFailed: '電腦未能開啟外掛。請重試，或在 DSH Desktop 的「外掛」中開啟。',
@@ -51,7 +51,7 @@ const hant: Words = {
 const es: Words = {
   terminalsName: 'los terminales', foldersName: 'las carpetas de tu ordenador', pluginsName: 'los complementos de tu ordenador',
   pluginsOld: 'Esta versión de DSH Desktop no permite gestionar complementos desde un teléfono', pluginsOldBody: 'Actualiza DSH Desktop en tu ordenador a la versión 0.2.2 o posterior.',
-  recognition: 'Reconocimiento de voz', recognitionLanguage: 'Idioma de reconocimiento', downloadSource: 'Origen de descarga', automatic: 'Automático', speechProvider: 'Proveedor de voz', speechModel: 'Modelo de voz', downloadAction: 'Descargar', cancelPreparation: 'Cancelar preparación', speechReady: 'Listo',
+  recognition: 'Reconocimiento de voz', recognitionLanguage: 'Idioma de reconocimiento', automatic: 'Automático', speechProvider: 'Proveedor de voz', speechModel: 'Modelo de voz', downloadAction: 'Descargar', cancelPreparation: 'Cancelar preparación', speechReady: 'Listo',
   accountOff: 'DSH no ofrece detalles de la cuenta en este ordenador', unavailable: 'DSH no ofrece «{name}» en este ordenador', rowFailed: 'No se pudo cargar', readFailedBody: 'El ordenador devolvió un error. Vuelve a intentarlo.',
   loading: 'Leyendo el ordenador…', off: '«{name}» está desactivado en tu ordenador', cuaBody: 'El complemento de uso del ordenador no está activo y aún no hay ajustes que mostrar. Actívalo aquí y autoriza el acceso a la pantalla en el ordenador.', voiceBody: 'Tu ordenador transcribe la voz con el complemento de dictado de DSH, que está desactivado. Actívalo aquí para descargar después el modelo gratuito.',
   desktop: 'Actívalo en Complementos de DSH Desktop. Este teléfono solo permite consultar.', enable: 'Activar el uso del ordenador', enabling: 'Activando…', restart: 'El uso del ordenador está activado. Reinicia DSH Desktop en tu ordenador y vuelve a comprobarlo.', missing: 'Este DSH Desktop no incluye el complemento de uso del ordenador. Requiere macOS o Windows y DSH 0.2.2 o posterior.', enableFailed: 'El ordenador no pudo activarlo. Reinténtalo o actívalo en Complementos de DSH Desktop.',
@@ -67,7 +67,7 @@ const es: Words = {
 const fr: Words = {
   terminalsName: 'terminaux', foldersName: 'dossiers sur votre ordinateur', pluginsName: 'modules sur votre ordinateur',
   pluginsOld: 'Cette version de DSH Desktop ne permet pas de gérer les modules depuis un téléphone', pluginsOldBody: 'Mettez DSH Desktop à jour vers la version 0.2.2 ou ultérieure sur votre ordinateur.',
-  recognition: 'Reconnaissance vocale', recognitionLanguage: 'Langue de reconnaissance', downloadSource: 'Source de téléchargement', automatic: 'Automatique', speechProvider: 'Fournisseur de reconnaissance', speechModel: 'Modèle vocal', downloadAction: 'Télécharger', cancelPreparation: 'Annuler la préparation', speechReady: 'Prêt',
+  recognition: 'Reconnaissance vocale', recognitionLanguage: 'Langue de reconnaissance', automatic: 'Automatique', speechProvider: 'Fournisseur de reconnaissance', speechModel: 'Modèle vocal', downloadAction: 'Télécharger', cancelPreparation: 'Annuler la préparation', speechReady: 'Prêt',
   accountOff: 'DSH ne fournit pas les détails du compte sur cet ordinateur', unavailable: 'DSH ne propose pas « {name} » sur cet ordinateur', rowFailed: 'Échec du chargement', readFailedBody: 'Votre ordinateur a renvoyé une erreur. Réessayez.',
   loading: 'Lecture des réglages de votre ordinateur…', off: '« {name} » est désactivé sur votre ordinateur', cuaBody: 'Le module de contrôle de l’ordinateur est arrêté. Il n’y a donc rien à afficher. Activez-le ici, puis autorisez l’accès à l’écran sur l’ordinateur.', voiceBody: 'Votre ordinateur transcrit la parole avec le module de dictée de DSH, actuellement désactivé. Activez-le ici pour télécharger ensuite le modèle gratuit.',
   desktop: 'Activez-le dans les modules de DSH Desktop. Ce téléphone permet seulement la consultation.', enable: 'Activer le contrôle de l’ordinateur', enabling: 'Activation…', restart: 'Le contrôle de l’ordinateur est activé. Redémarrez DSH Desktop sur l’ordinateur, puis vérifiez à nouveau.', missing: 'Ce DSH Desktop ne contient pas le module de contrôle. Il faut macOS ou Windows et DSH 0.2.2 ou ultérieur.', enableFailed: 'L’ordinateur n’a pas pu l’activer. Réessayez ou activez-le dans les modules de DSH Desktop.',
@@ -83,7 +83,7 @@ const fr: Words = {
 const ko: Words = {
   terminalsName: '터미널', foldersName: '컴퓨터의 폴더', pluginsName: '컴퓨터의 플러그인',
   pluginsOld: '이 버전의 DSH Desktop은 휴대폰에서 플러그인을 관리할 수 없습니다', pluginsOldBody: '컴퓨터의 DSH Desktop을 0.2.2 이상으로 업데이트하세요.',
-  recognition: '음성 인식', recognitionLanguage: '인식 언어', downloadSource: '다운로드 소스', automatic: '자동', speechProvider: '음성 인식 제공업체', speechModel: '음성 모델', downloadAction: '다운로드', cancelPreparation: '준비 취소', speechReady: '준비됨',
+  recognition: '음성 인식', recognitionLanguage: '인식 언어', automatic: '자동', speechProvider: '음성 인식 제공업체', speechModel: '음성 모델', downloadAction: '다운로드', cancelPreparation: '준비 취소', speechReady: '준비됨',
   accountOff: '이 컴퓨터의 DSH는 계정 세부 정보를 제공하지 않습니다', unavailable: '이 컴퓨터의 DSH는 ‘{name}’ 기능을 제공하지 않습니다', rowFailed: '불러오지 못함', readFailedBody: '컴퓨터에서 오류를 반환했습니다. 다시 시도하세요.',
   loading: '컴퓨터 설정을 읽는 중…', off: '컴퓨터에서 {name} 기능이 꺼져 있습니다', cuaBody: '컴퓨터에서 DSH의 컴퓨터 사용 플러그인이 실행되지 않아 표시할 설정이 없습니다. 여기서 켠 다음 컴퓨터에서 화면 접근을 승인하세요.', voiceBody: '컴퓨터가 음성을 글로 바꾸는 데 사용하는 DSH 음성 입력 플러그인이 꺼져 있습니다. 여기서 켜면 무료 음성 모델을 다운로드할 수 있습니다.',
   desktop: 'DSH Desktop의 플러그인에서 켜세요. 이 휴대폰은 조회만 가능합니다.', enable: '컴퓨터 사용 켜기', enabling: '켜는 중…', restart: '컴퓨터 사용을 켰습니다. 컴퓨터에서 DSH Desktop을 다시 시작한 다음 다시 확인하세요.', missing: '이 DSH Desktop에는 컴퓨터 사용 플러그인이 없습니다. macOS 또는 Windows 및 DSH 0.2.2 이상이 필요합니다.', enableFailed: '컴퓨터에서 켜지 못했습니다. 다시 시도하거나 DSH Desktop의 플러그인에서 켜세요.',
@@ -99,7 +99,7 @@ const ko: Words = {
 const ja: Words = {
   terminalsName: 'ターミナル', foldersName: 'コンピュータ上のフォルダ', pluginsName: 'コンピュータ上のプラグイン',
   pluginsOld: 'このバージョンの DSH Desktop はスマートフォンからのプラグイン管理に対応していません', pluginsOldBody: 'コンピュータの DSH Desktop を 0.2.2 以降に更新してください。',
-  recognition: '音声認識', recognitionLanguage: '認識言語', downloadSource: 'ダウンロード元', automatic: '自動', speechProvider: '音声認識サービス', speechModel: '音声モデル', downloadAction: 'ダウンロード', cancelPreparation: '準備をキャンセル', speechReady: '準備完了',
+  recognition: '音声認識', recognitionLanguage: '認識言語', automatic: '自動', speechProvider: '音声認識サービス', speechModel: '音声モデル', downloadAction: 'ダウンロード', cancelPreparation: '準備をキャンセル', speechReady: '準備完了',
   accountOff: 'このコンピューターの DSH はアカウントの詳細を提供していません', unavailable: 'このコンピューターの DSH は「{name}」を提供していません', rowFailed: '読み込めませんでした', readFailedBody: 'コンピューターからエラーが返されました。もう一度お試しください。',
   loading: 'コンピュータの設定を読み込み中…', off: 'コンピュータで「{name}」がオフになっています', cuaBody: 'DSH のコンピュータ操作プラグインが動作していないため、表示する設定はありません。ここでオンにしてから、コンピュータで画面へのアクセスを許可してください。', voiceBody: 'コンピュータで音声を文字にする DSH の音声入力プラグインがオフです。ここでオンにすると、次に無料の音声モデルをダウンロードできます。',
   desktop: 'DSH Desktop の「プラグイン」でオンにしてください。このスマートフォンでは閲覧のみ可能です。', enable: 'コンピュータ操作をオンにする', enabling: 'オンにしています…', restart: 'コンピュータ操作をオンにしました。コンピュータで DSH Desktop を再起動し、もう一度確認してください。', missing: 'この DSH Desktop にはコンピュータ操作プラグインがありません。macOS または Windows と DSH 0.2.2 以降が必要です。', enableFailed: 'コンピュータでオンにできませんでした。もう一度試すか、DSH Desktop の「プラグイン」でオンにしてください。',
@@ -115,7 +115,7 @@ const ja: Words = {
 const ru: Words = {
   terminalsName: 'терминалы', foldersName: 'папки на компьютере', pluginsName: 'плагины на компьютере',
   pluginsOld: 'Эта версия DSH Desktop не поддерживает управление плагинами с телефона', pluginsOldBody: 'Обновите DSH Desktop на компьютере до версии 0.2.2 или новее.',
-  recognition: 'Распознавание речи', recognitionLanguage: 'Язык распознавания', downloadSource: 'Источник загрузки', automatic: 'Автоматически', speechProvider: 'Сервис распознавания', speechModel: 'Речевая модель', downloadAction: 'Скачать', cancelPreparation: 'Отменить подготовку', speechReady: 'Готово',
+  recognition: 'Распознавание речи', recognitionLanguage: 'Язык распознавания', automatic: 'Автоматически', speechProvider: 'Сервис распознавания', speechModel: 'Речевая модель', downloadAction: 'Скачать', cancelPreparation: 'Отменить подготовку', speechReady: 'Готово',
   accountOff: 'DSH на этом компьютере не предоставляет сведения об аккаунте', unavailable: 'DSH на этом компьютере не предоставляет раздел «{name}»', rowFailed: 'Не удалось загрузить', readFailedBody: 'Компьютер вернул ошибку. Попробуйте ещё раз.',
   loading: 'Чтение настроек компьютера…', off: '«{name}» выключен на компьютере', cuaBody: 'Плагин управления компьютером не запущен, поэтому пока нечего показывать. Включите его здесь, затем подтвердите доступ к экрану на компьютере.', voiceBody: 'Компьютер преобразует речь в текст с помощью плагина голосового ввода DSH. Он выключен. Включите его здесь, затем скачайте бесплатную речевую модель.',
   desktop: 'Включите его в разделе «Плагины» в DSH Desktop. Телефону доступен только просмотр.', enable: 'Включить управление компьютером', enabling: 'Включение…', restart: 'Управление компьютером включено. Перезапустите DSH Desktop на компьютере и проверьте ещё раз.', missing: 'В этой версии DSH Desktop нет плагина управления компьютером. Нужны macOS или Windows и DSH 0.2.2 или новее.', enableFailed: 'Не удалось включить плагин. Повторите попытку или включите его в разделе «Плагины» в DSH Desktop.',

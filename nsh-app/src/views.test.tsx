@@ -57,6 +57,7 @@ test('the chat\'s ⋯ menu opens Details, read from session/projections for that
   const app = await open('../App.tsx', {
     host: { handlers: { 'link.state': paired } },
     network: {
+      'GET http://127.0.0.1:40001/v1/capabilities': { body: { capabilities: { control: true } } },
       [`POST ${ORIGIN}/api/session/list`]: list,
       [`POST ${ORIGIN}/api/session/projections`]: (req) => { asked = JSON.parse(req.body!).payload.args.request.sessionId; return projections },
     },

@@ -8,19 +8,22 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { DshCallError } from './errors.ts';
+import { DEFAULT_REGISTRIES, SELF_BUNDLE } from './self-update.ts';
+import type { Check } from './types.ts';
 import type { UiModules } from './ui-modules.ts';
 
 export { DshCallError } from './errors.ts';
 
 export interface DshUpstream { origin: string; loginUrl: string | undefined }
+interface RelayAccess { signal: AbortSignal; recheck(): boolean }
 export interface DshRelay {
-  call(method: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
-  readBytes(res: ServerResponse, rpcId: string, scope: { workspaceFileScopeId: string; path: string }, signal: AbortSignal): Promise<void>;
+  call(method: string, args: Record<string, unknown>, signal?: AbortSignal, check?: Check): Promise<unknown>;
+  readBytes(res: ServerResponse, rpcId: string, scope: { workspaceFileScopeId: string; path: string }, access: RelayAccess): Promise<void>;
   /** Answers a request whose URL is already stripped of any prefix and credential; false when it is not relayed.
    * `changed` hears each change of the computer's settings or plugins the request asks for (`phoneChange`). */
-  serve(req: IncomingMessage, res: ServerResponse, url: URL, changed?: (change: PhoneChange) => void): boolean;
+  serve(req: IncomingMessage, res: ServerResponse, url: URL, access: RelayAccess, changed?: (change: PhoneChange) => void): boolean;
   /** Takes over a WebSocket upgrade for /api/remote.mux; false when it is not one. */
-  upgrade(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL): boolean;
+  upgrade(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL, access: RelayAccess): boolean;
   close(): Promise<void>;
 }
 export interface DshRelayOptions {
@@ -28,9 +31,13 @@ export interface DshRelayOptions {
   upstream: () => DshUpstream;
   /** Generated modules the phone downloads: the companion's root key and each tool call's signed package. */
   ui?: Pick<UiModules, 'packagePath' | 'rootKey'>;
+  /** Whether DSH would install this companion only from its default registries (self-update.ts installSourceAllowed).
+   * Without it, a phone cannot update or install the companion through the relay. */
+  selfSource?: (call: (method: string, args: Record<string, unknown>) => Promise<unknown>) => Promise<boolean>;
 }
 
 export const KEY_PARAM = 'dshm_key';
+export const DESKTOP_ADMIN_PREFIX = '/api/dsh-anywhere/';
 
 /** A change of the computer's DSH settings or plugins a phone asked for: the call and what it is about, never a value,
  * a key or a credential. */
@@ -69,7 +76,22 @@ export function phoneChange(path: string, body: Buffer): PhoneChange | undefined
 }
 
 /** The companion's own bundle, as DSH's plugin manager names it. */
-export const SELF_BUNDLE = '@jt-wang/dsh-anywhere';
+export { SELF_BUNDLE };
+/** Whether a relayed self update or install names a source other than DSH's default registries (typert.remote-client.js
+ * :439-443: options.registry is a string or null). Undefined when the call is not about this companion. */
+function refusedSelfSource(method: string, args: Record<string, any>): boolean | undefined {
+  const { options, spec } = args;
+  // Only the two package-management routes use this guard. If their JSON target can't be read,
+  // don't let an opaque request reach an upstream decoder that might interpret it differently.
+  if (typeof (method === 'pluginManager/updateBundle' ? args.name : spec) !== 'string') return true;
+  const update = method === 'pluginManager/updateBundle' && args.name === SELF_BUNDLE;
+  const install = method === 'pluginManager/installBundle' && (options?.expected?.name === SELF_BUNDLE || (typeof spec === 'string' && /@jt-wang\/dsh-anywhere(?![\w.-])/i.test(spec)));
+  if (!update && !install) return undefined;
+  const registry = options?.registry;
+  const named = typeof registry === 'string' && DEFAULT_REGISTRIES.includes(registry.endsWith('/') ? registry : `${registry}/`);
+  return (registry !== undefined && !named) || options?.spec !== undefined
+    || (install && (typeof spec !== 'string' || !/^@jt-wang\/dsh-anywhere@\d+\.\d+\.\d+$/.test(spec)));
+}
 /** A call that turns the companion off, removes it or replaces it: every phone loses its link while it runs. */
 export const touchesSelf = (method: string, args: Record<string, any>) => args.name === SELF_BUNDLE
   && ((method === 'pluginManager/setBundleEnabled' && args.enabled === false) || method === 'pluginManager/removeBundle' || method === 'pluginManager/updateBundle');
@@ -126,12 +148,15 @@ export function createDshRelay(options: DshRelayOptions): DshRelay {
   }
   const session = (): Promise<string> => (cookie ? Promise.resolve(cookie) : signIn());
 
+  /** Package installs run pnpm and wait for it; pluginManager/registries runs `pnpm config get`. */
+  const LONG_CALLS = new Set(['pluginManager/updateBundle', 'pluginManager/installBundle', 'pluginManager/removeBundle']);
   /** One call of DSH's protocol made by the companion itself, signed in as the relay is. */
-  function call(method: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  function call(method: string, args: Record<string, unknown>, signal?: AbortSignal, check?: Check): Promise<unknown> {
     const send = (value: string, retry: boolean): Promise<unknown> => new Promise((resolve, reject) => {
       const target = new URL(options.upstream().origin);
       const body = Buffer.from(JSON.stringify({ type: 'client-request', rpcId: `companion-${Date.now()}`, method, payload: { args } }));
-      const req = httpRequest({ host: target.hostname, port: target.port, path: `/api/${method}`, method: 'POST', timeout: 5000, signal,
+      check?.(); // Sign-in (including a 401 retry) may have outlived the phone's grant or the host.
+      const req = httpRequest({ host: target.hostname, port: target.port, path: `/api/${method}`, method: 'POST', timeout: LONG_CALLS.has(method) ? 0 : method === 'pluginManager/registries' ? 30_000 : 5000, signal,
         headers: { host: target.host, cookie: value, 'content-type': 'application/json', 'content-length': String(body.length) } }, up => {
         if (up.statusCode === 401 && retry) { up.resume(); cookie = undefined; signIn().then(next => send(next, false)).then(resolve, reject); return; }
         const chunks: Buffer[] = [];
@@ -153,17 +178,20 @@ export function createDshRelay(options: DshRelayOptions): DshRelay {
     return session().then(value => send(value, true));
   }
 
-  function forward(req: Pick<IncomingMessage, 'method' | 'headers'>, res: ServerResponse, body: Buffer, path: string, retry: boolean, value: string, done?: (ok: boolean) => void, signal?: AbortSignal) {
+  function forward(req: Pick<IncomingMessage, 'method' | 'headers'>, res: ServerResponse, body: Buffer, path: string, retry: boolean, value: string, access: RelayAccess, done?: (ok: boolean) => void) {
+    if (!access.recheck()) return;
     const target = new URL(options.upstream().origin);
     const headers: Record<string, string> = { host: target.host, cookie: value };
     for (const name of ['content-type', 'accept', 'accept-encoding', 'x-file-name']) {
       const header = req.headers[name]; if (typeof header === 'string') headers[name] = header;
     }
     if (body.length) headers['content-length'] = String(body.length);
-    const upstream = httpRequest({ host: target.hostname, port: target.port, path, method: req.method, headers, signal }, up => {
+    // Aborting cuts off the relay; it cannot roll back operations DSH already accepted.
+    const upstream = httpRequest({ host: target.hostname, port: target.port, path, method: req.method, headers, signal: access.signal }, up => {
+      if (!access.recheck()) return;
       if (up.statusCode === 401 && retry) {
         up.resume(); cookie = undefined;
-        signIn().then(next => forward(req, res, body, path, false, next, done, signal), () => { res.writeHead(502); res.end(); done?.(false); });
+        signIn().then(next => forward(req, res, body, path, false, next, access, done), () => { if (access.recheck()) { res.writeHead(502); res.end(); done?.(false); } });
         return;
       }
       const out: Record<string, string | string[]> = {};
@@ -181,36 +209,77 @@ export function createDshRelay(options: DshRelayOptions): DshRelay {
       }
       up.pipe(res);
     });
-    upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); done?.(false); });
+    upstream.on('error', () => { if (access.recheck()) { if (!res.headersSent) res.writeHead(502); res.end(); done?.(false); } });
     upstream.end(body);
   }
 
-  function serveUi(url: URL, res: ServerResponse) {
+  function serveUi(url: URL, res: ServerResponse, access: RelayAccess) {
     if (url.pathname === '/ui/root.pub') {
-      options.ui!.rootKey().then(key => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end(key); }, () => { res.writeHead(503); res.end(); });
+      options.ui!.rootKey().then(key => { if (access.recheck()) { res.writeHead(200, { 'content-type': 'text/plain' }); res.end(key); } }, () => { if (access.recheck()) { res.writeHead(503); res.end(); } });
       return;
     }
     const path = options.ui!.packagePath(url.searchParams.get('call') ?? '');
     if (!path) { res.writeHead(404); res.end(); return; }
     res.writeHead(200, { 'content-type': 'application/octet-stream' });
-    createReadStream(path).on('error', () => res.destroy()).pipe(res);
+    createReadStream(path, { signal: access.signal }).on('error', () => res.destroy()).pipe(res);
   }
 
   const wss = new WebSocketServer({ noServer: true });
   const upstreams = new Set<WebSocket>();
+  function onAbort(res: ServerResponse, access: RelayAccess) {
+    access.signal.addEventListener('abort', () => {
+      if (res.destroyed || res.writableEnded) return;
+      if (res.headersSent) res.destroy();
+      else { res.writeHead(403, { connection: 'close' }); res.end(); }
+    }, { once: true });
+  }
   return {
     call,
-    async readBytes(res, rpcId, scope, signal) {
+    async readBytes(res, rpcId, scope, access) {
+      onAbort(res, access);
       const method = 'workspaceFiles/readBytes';
       const body = Buffer.from(JSON.stringify({ type: 'client-request', rpcId, method, payload: { args: { ...scope, options: {} } } }));
-      forward({ method: 'POST', headers: { 'content-type': 'application/json' } }, res, body, `/api/${method}`, true, await session(), undefined, signal);
+      forward({ method: 'POST', headers: { 'content-type': 'application/json' } }, res, body, `/api/${method}`, true, await session(), access);
     },
-    serve(req, res, url, changed) {
-      if (req.method === 'GET' && options.ui && (url.pathname === '/ui/root.pub' || url.pathname === '/ui/package')) { serveUi(url, res); return true; }
+    serve(req, res, url, access, changed) {
+      onAbort(res, access);
+      if (!access.recheck()) return true;
+      if (req.method === 'GET' && options.ui && (url.pathname === '/ui/root.pub' || url.pathname === '/ui/package')) { serveUi(url, res, access); return true; }
       if (!url.pathname.startsWith('/api/') || url.pathname === MUX_PATH) return false;
+      // Relay canonical DSH method paths only; upstream decoding or collapsing separators must not change the namespace.
+      if (url.pathname.toLowerCase().startsWith(DESKTOP_ADMIN_PREFIX.slice(0, -1)) || !/^\/api\/(?:[\w.$~-]+\/)*[\w.$~-]+$/.test(url.pathname)) {
+        res.writeHead(403); res.end(); return true;
+      }
       const chunks: Buffer[] = [];
-      req.on('data', chunk => chunks.push(chunk));
+      req.on('data', chunk => { if (!access.signal.aborted) chunks.push(chunk); });
       req.on('end', () => {
+        if (!access.recheck()) return;
+        const body = Buffer.concat(chunks);
+        const update = url.pathname === '/api/pluginManager/updateBundle';
+        const args = update || url.pathname === '/api/pluginManager/installBundle' ? argsOf(body) : undefined;
+        const self = args && refusedSelfSource(url.pathname.slice(5), args);
+        if (self === true) { res.writeHead(403); res.end(); return; }
+        // A self update or install from the phone goes only where DSH Desktop's own Update button goes (self-update.ts).
+        if (self === false) {
+          const allowed = options.selfSource ? options.selfSource(call) : Promise.resolve(false);
+          allowed.catch(() => false).then(ok => { if (!access.recheck()) return; if (!ok) { res.writeHead(403); res.end(); return; } relayOn(); });
+          return;
+        }
+        if (update) {
+          const source = args?.options, registry = source?.registry;
+          if (source?.spec !== undefined || (registry != null && typeof registry !== 'string')) { res.writeHead(403); res.end(); return; }
+          if (typeof registry === 'string') {
+            call('pluginManager/registries', {}, access.signal).then(value => {
+              const plan = value as { registry?: unknown; resolved?: unknown; fallbackRegistries?: unknown } | null;
+              const urls = [plan?.registry, plan?.resolved, ...(Array.isArray(plan?.fallbackRegistries) ? plan.fallbackRegistries : [])];
+              return urls.some(url => typeof url === 'string' && url.length > 0 && url.replace(/\/+$/, '') === registry.replace(/\/+$/, ''));
+            }).catch(() => false).then(ok => { if (!access.recheck()) return; if (!ok) { res.writeHead(403); res.end(); return; } relayOn(); });
+            return;
+          }
+        }
+        relayOn();
+      });
+      const relayOn = () => {
         const path = url.pathname + (url.search === '?' ? '' : url.search);
         const body = Buffer.concat(chunks);
         const change = req.method === 'POST' && changed ? phoneChange(url.pathname, body) : undefined;
@@ -223,7 +292,7 @@ export function createDshRelay(options: DshRelayOptions): DshRelay {
         // change first, so DSH Desktop's page can say which phone did it once DSH Anywhere runs again.
         if (change && touchesSelf(change.method, argsOf(body))) {
           keep({ ...change, label: { title: 'DSH Anywhere' } });
-          session().then(value => forward(req, res, body, path, true, value), () => { res.writeHead(502); res.end(); });
+          session().then(value => forward(req, res, body, path, true, value, access), () => { if (access.recheck()) { res.writeHead(502); res.end(); } });
           return;
         }
         const done = change && ((ok: boolean) => {
@@ -231,27 +300,36 @@ export function createDshRelay(options: DshRelayOptions): DshRelay {
           labelOf(change.method, argsOf(body), call).catch(() => undefined)
             .then(label => keep(label ? { ...change, label } : change));
         });
-        session().then(value => forward(req, res, body, path, true, value, done), () => { res.writeHead(502); res.end(); });
-      });
+        session().then(value => forward(req, res, body, path, true, value, access, done), () => { if (access.recheck()) { res.writeHead(502); res.end(); } });
+      };
       return true;
     },
-    upgrade(req, socket, head, url) {
+    upgrade(req, socket, head, url, access) {
+      const { signal } = access;
       if (url.pathname !== MUX_PATH) return false;
+      let peer: WebSocket | undefined, phone: WebSocket | undefined;
+      const stop = () => { phone?.terminate(); peer?.terminate(); socket.destroy(); };
+      signal.addEventListener('abort', stop, { once: true });
+      socket.once('close', () => { signal.removeEventListener('abort', stop); peer?.terminate(); });
       const refuse = (status: number) => { socket.end(`HTTP/1.1 ${status} ${status === 401 ? 'Unauthorized' : 'Bad Gateway'}\r\nConnection: close\r\n\r\n`); };
       const connect = (value: string, retry: boolean) => {
+        if (!access.recheck() || socket.destroyed) return;
         const target = new URL(options.upstream().origin);
-        const upstream = new WebSocket(`ws://${target.host}${MUX_PATH}`, { headers: { cookie: value } });
+        const upstream = peer = new WebSocket(`ws://${target.host}${MUX_PATH}`, { headers: { cookie: value } });
         upstreams.add(upstream); upstream.once('close', () => upstreams.delete(upstream));
         upstream.once('unexpected-response', (_request, response) => {
           response.resume();
+          upstream.removeAllListeners('error'); upstream.on('error', () => {}); upstream.terminate();
           if (response.statusCode === 401 && retry) { cookie = undefined; signIn().then(next => connect(next, false), () => refuse(502)); }
           else refuse(response.statusCode === 401 ? 401 : 502);
         });
         upstream.once('error', () => { if (!socket.destroyed) refuse(502); });
         upstream.once('open', () => {
+          if (signal.aborted || socket.destroyed) { upstream.terminate(); return; }
           wss.handleUpgrade(req, socket, head, client => {
-            client.on('message', (data, binary) => { if (upstream.readyState === WebSocket.OPEN) upstream.send(data, { binary }); });
-            upstream.on('message', (data, binary) => { if (client.readyState === WebSocket.OPEN) client.send(data, { binary }); });
+            phone = client;
+            client.on('message', (data, binary) => { if (upstream.readyState === WebSocket.OPEN && access.recheck()) upstream.send(data, { binary }); });
+            upstream.on('message', (data, binary) => { if (!signal.aborted && client.readyState === WebSocket.OPEN) client.send(data, { binary }); });
             const closeCode = (code: number) => (code >= 1000 && code < 1005) || (code >= 3000 && code < 5000) ? code : 1011;
             client.on('close', (code, reason) => upstream.close(closeCode(code), reason));
             upstream.on('close', (code, reason) => client.close(closeCode(code), reason));

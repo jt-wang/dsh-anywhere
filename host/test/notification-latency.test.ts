@@ -14,7 +14,7 @@ import type { NotificationSource, NotificationSources } from '../src/notificatio
 // all runnable promise continuations settle, but neither gate is released.
 async function load(t: TestContext, slowProof = false) {
   const dir = mkdtempSync(join(tmpdir(), 'notification-load-')), state = new HostState(join(dir, 'state.sqlite'));
-  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic');
+  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic', () => {});
   const sessions = Array.from({ length: 24 }, (_, i) => ({ id: 'chat-' + i, workspaceId: 'alpha', running: false }));
   let listener!: (id: string, event: NotificationSource) => void, expensive = false, lists = 0, heldProofs = 0;
   const catalogGate = Promise.withResolvers<void>(), proofGate = Promise.withResolvers<void>();
@@ -31,7 +31,7 @@ async function load(t: TestContext, slowProof = false) {
   };
   const feed = new NotificationFeed(state, source);
   t.after(async () => { catalogGate.resolve(); proofGate.resolve(); await feed.close(); state.close(); rmSync(dir, { recursive: true, force: true }); });
-  await feed.start(); feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }); await feed.idle();
+  await feed.start(); feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {}); await feed.idle();
   let commitMs: number | undefined;
   const begin = performance.now();
   feed.onChange(() => { if (state.readNotificationState<any>('device:' + device.deviceId)?.items.some((e: any) => e.sessionId === 'chat-23')) commitMs ??= performance.now() - begin; });

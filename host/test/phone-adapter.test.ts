@@ -72,7 +72,7 @@ test('installed FileUploads seeds empty and legacy receipt budgets through its r
     } else {
       const reservation = await adapter.reserveFileUploads(row.sessionId, 1, signal, 'w'); reservation.release();
       assert.equal(Reflect.get(identity, Symbol.for('dsh-anywhere.receipt-budget.v1')).size, 0, 'fresh inventory must not saturate fail-closed sentinels');
-      await adapter.upload(row.sessionId, input(), signal, 'w');
+      await adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted());
       assert.equal(identity.stagedFiles.get(session).size, 1, 'real FileUploads accepted bytes and minted a receipt');
       assert.equal(Reflect.get(identity, Symbol.for('dsh-anywhere.receipt-budget.v1')).size, 1);
     }
@@ -134,17 +134,17 @@ test('0.7.0 to current upgrade counts upstream staged receipts before admitting 
   for (let i = 0; i < 20; i++) await old.upload(row.sessionId, input(), signal, 'w');
   old.dispose();
   const next = await createDshAdapter(options()); t.after(() => next.dispose());
-  await assert.rejects(next.upload(row.sessionId, input(), signal, 'w'), { code: 'rate_limited' });
+  await assert.rejects(next.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()), { code: 'rate_limited' });
   assert.equal(staged.size, 20);
   staged.delete('legacy-0');
-  await next.upload(row.sessionId, input(), signal, 'w');
+  await next.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted());
   assert.equal(staged.size, 20, 'proven retired legacy receipt releases one slot');
 });
 
 test('uninspectable pre-upgrade receipt inventory fails closed without reading upload bytes', async t => {
   let reads = 0;
   const { adapter, row, signal } = await setup(t, { fileUploads: { [Symbol.for('cordis.original')]: {}, async uploadStream() { throw new Error('must not upload'); } } as any });
-  await assert.rejects(adapter.upload(row.sessionId, { size: 3, mime: 'text/plain', name: 'test.txt', data: (async function* () { reads++; yield Buffer.from('abc'); })() }, signal, 'w'), { code: 'rate_limited' });
+  await assert.rejects(adapter.upload(row.sessionId, { size: 3, mime: 'text/plain', name: 'test.txt', data: (async function* () { reads++; yield Buffer.from('abc'); })() }, signal, 'w', () => signal.throwIfAborted()), { code: 'rate_limited' });
   assert.equal(reads, 0);
 });
 
@@ -153,25 +153,25 @@ test('receipt budget survives module reimport and fresh cordis tracing wrappers'
   const service = () => ({ [Symbol.for('cordis.original')]: original, resolve(_a: unknown, id: string) { return live.has(id) ? {} : undefined; }, async uploadStream(r: any) { for await (const _chunk of r.data) {} const receiptId = 'reload-' + serial++; live.add(receiptId); return { receiptId, file: { attachmentId: 'file', name: 'test.txt', bytes: 3 } }; } });
   const { adapter, row, frame, signal } = await setup(t, { fileUploads: service(), resolveAgent: async () => ({ agent: {} }) });
   const input = () => ({ size: 3, mime: 'text/plain', name: 'test.txt', data: (async function* () { yield Buffer.from('abc'); })() });
-  for (let i = 0; i < 20; i++) await adapter.upload(row.sessionId, input(), signal, 'w');
+  for (let i = 0; i < 20; i++) await adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted());
   adapter.dispose();
   const generation = await import('../src/dsh-adapter.ts?generation=reload-regression');
   const second = await generation.createDshAdapter({ dshVersion: '0.2.0-rc.2', workspaces: [{ id: 'w', name: 'Synthetic', path: row.cwd }], sessionController: { async list() { return { items: [row] }; }, async *follow() { yield frame; }, async page() {}, async projections() {}, async create() { return { sessionId: row.sessionId }; }, async prompt() {}, cancel() {}, async attachment() {}, async resolveAgent() { return { agent: {} }; } }, fileUploads: service(), attachments: { async validateImage() {} } });
   t.after(() => second.dispose());
-  await assert.rejects(second.upload(row.sessionId, input(), signal, 'w'), { code: 'rate_limited' }); assert.equal(live.size, 20);
+  await assert.rejects(second.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()), { code: 'rate_limited' }); assert.equal(live.size, 20);
 });
 
 test('definitive failures before DSH reads bytes release reservations', async t => {
   let attempts = 0;
   const { adapter, row, signal } = await setup(t, { fileUploads: { async uploadStream() { attempts++; throw new Error('Synthetic pre-storage failure'); } } });
-  for (let i = 0; i < 25; i++) await assert.rejects(adapter.upload(row.sessionId, { size: 3, mime: 'text/plain', name: 'test.txt', data: (async function* () { yield Buffer.from('abc'); })() }, signal, 'w'), /pre-storage failure/);
+  for (let i = 0; i < 25; i++) await assert.rejects(adapter.upload(row.sessionId, { size: 3, mime: 'text/plain', name: 'test.txt', data: (async function* () { yield Buffer.from('abc'); })() }, signal, 'w', () => signal.throwIfAborted()), /pre-storage failure/);
   assert.equal(attempts, 25);
   (await adapter.reserveFileUploads(row.sessionId, 20, signal, 'w')).release();
 });
 
 test('declared PDF type survives send projection even without a filename extension', async t => {
   const { adapter, frame, row, signal } = await setup(t);
-  await adapter.upload(row.sessionId, { size: 3, name: 'document', mime: 'application/pdf', data: (async function* () { yield Buffer.from('abc'); })() }, signal, 'w');
+  await adapter.upload(row.sessionId, { size: 3, name: 'document', mime: 'application/pdf', data: (async function* () { yield Buffer.from('abc'); })() }, signal, 'w', () => signal.throwIfAborted());
   frame.records.push({ type: 'event', event: { seq: 8, time: 1700000000008, type: 'user/message', surfaceOp: 'append', data: { id: 'pdf', source: { kind: 'user' }, content: [{ type: 'file', attachment: { attachmentId: 'file', name: 'document', bytes: 3 } }] } } }); frame.cursor = 8;
   assert.equal((await adapter.snapshot(row.sessionId, signal)).messages.at(-1)!.attachments![0]!.mime, 'application/pdf');
 });
@@ -214,7 +214,7 @@ test('reopening exposes next model, settled skipped answers and recommendation w
   assert.deepEqual(result.model, { provider: 'p', id: 'm', reasoningEffort: 'high' });
   assert.equal(result.pendingQuestions![0]!.questions[0]!.options[0]!.recommended, true);
   assert.deepEqual(result.resolvedQuestions, [{ callId: 'done', outcome: 'skipped', answers: [{ id: 'old-q', selected: [] }] }]);
-  await adapter.mutateSession(row.sessionId, { kind: 'answer', callId: 'call', skip: true }, signal, 'w');
+  await adapter.mutateSession(row.sessionId, { kind: 'answer', callId: 'call', skip: true }, signal, 'w', () => signal.throwIfAborted());
   assert.equal(adapter.phoneCapabilities().questionSkip, true);
   row.projections = frame.projections;
   assert.deepEqual((await adapter.listSessions(signal))[0]!.model, result.model);
@@ -226,18 +226,18 @@ test('reopening exposes next model, settled skipped answers and recommendation w
 test('adapter translates steer, queue, rename, model and continued answer to inspected services', async t => {
   const { adapter, frame, calls, signal, answered, row } = await setup(t);
   assert.equal(adapter.phoneCapabilities().attachments, true);
-  await adapter.prompt(row.sessionId, 'Synthetic steer', requestId, signal, 'w', { delivery: 'steer' }); assert.equal(calls.at(-1).mode, 'steer');
-  await adapter.mutateSession(row.sessionId, { kind: 'queue', itemId: 'item', action: 'remove' }, signal, 'w'); assert.deepEqual(calls.at(-1).action, { kind: 'remove' });
-  await adapter.mutateSession(row.sessionId, { kind: 'queue', itemId: 'item', action: 'steer' }, signal, 'w'); assert.deepEqual(calls.at(-1).action, { kind: 'steer' });
-  await adapter.mutateSession(row.sessionId, { kind: 'rename', title: 'Synthetic new title' }, signal, 'w'); assert.equal(calls.at(-1).title, 'Synthetic new title');
-  await adapter.mutateSession(row.sessionId, { kind: 'model', provider: 'p', model: 'm' }, signal, 'w'); assert.equal(calls.at(-1).model, 'm');
+  await adapter.prompt(row.sessionId, 'Synthetic steer', requestId, signal, 'w', { delivery: 'steer' }, () => signal.throwIfAborted()); assert.equal(calls.at(-1).mode, 'steer');
+  await adapter.mutateSession(row.sessionId, { kind: 'queue', itemId: 'item', action: 'remove' }, signal, 'w', () => signal.throwIfAborted()); assert.deepEqual(calls.at(-1).action, { kind: 'remove' });
+  await adapter.mutateSession(row.sessionId, { kind: 'queue', itemId: 'item', action: 'steer' }, signal, 'w', () => signal.throwIfAborted()); assert.deepEqual(calls.at(-1).action, { kind: 'steer' });
+  await adapter.mutateSession(row.sessionId, { kind: 'rename', title: 'Synthetic new title' }, signal, 'w', () => signal.throwIfAborted()); assert.equal(calls.at(-1).title, 'Synthetic new title');
+  await adapter.mutateSession(row.sessionId, { kind: 'model', provider: 'p', model: 'm' }, signal, 'w', () => signal.throwIfAborted()); assert.equal(calls.at(-1).model, 'm');
   assert.equal((await adapter.models(signal)).items[0]!.supportsImages, true);
-  await assert.rejects(adapter.mutateSession(row.sessionId, { kind: 'model', provider: 'p', model: 'unknown' }, signal, 'w'), { code: 'invalid_request' });
+  await assert.rejects(adapter.mutateSession(row.sessionId, { kind: 'model', provider: 'p', model: 'unknown' }, signal, 'w', () => signal.throwIfAborted()), { code: 'invalid_request' });
   frame.projections.values.userQuestions = { active: [{ callId: 'call', state: 'continued', questions: [{ id: 'q', question: 'Synthetic?', options: [{ label: 'Yes' }] }] }], settled: [] };
   const answer = { answers: [{ id: 'q', selected: ['Yes'] }] };
-  await adapter.mutateSession(row.sessionId, { kind: 'answer', callId: 'call', answer }, signal, 'w'); assert.deepEqual(answered(), [row.sessionId, 'call', answer]);
-  for (const mutation of [{ kind: 'rename', title: 'Denied' }, { kind: 'queue', itemId: 'item', action: 'remove' }, { kind: 'model', provider: 'p', model: 'm' }, { kind: 'answer', callId: 'call', answer }] as const) await assert.rejects(adapter.mutateSession(row.sessionId, mutation, signal, 'wrong'), { code: 'not_found' });
-  row.running = false; await assert.rejects(adapter.prompt(row.sessionId, 'Idle steer', requestId, signal, 'w', { delivery: 'steer' }), { code: 'conflict' });
+  await adapter.mutateSession(row.sessionId, { kind: 'answer', callId: 'call', answer }, signal, 'w', () => signal.throwIfAborted()); assert.deepEqual(answered().slice(0, 3), [row.sessionId, 'call', answer]);
+  for (const mutation of [{ kind: 'rename', title: 'Denied' }, { kind: 'queue', itemId: 'item', action: 'remove' }, { kind: 'model', provider: 'p', model: 'm' }, { kind: 'answer', callId: 'call', answer }] as const) await assert.rejects(adapter.mutateSession(row.sessionId, mutation, signal, 'wrong', () => signal.throwIfAborted()), { code: 'not_found' });
+  row.running = false; await assert.rejects(adapter.prompt(row.sessionId, 'Idle steer', requestId, signal, 'w', { delivery: 'steer' }, () => signal.throwIfAborted()), { code: 'conflict' });
 });
 
 test('snapshot exposes safe pending inbox, question schema and attachment-only messages', async t => {
@@ -268,30 +268,30 @@ test('upstream file receipt budgets cap unconsumed reservations across sessions'
   const input = () => ({ size: 3, name: 'synthetic.txt', mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() });
   for (let session = 0; session < 3; session++) {
     row.sessionId = `receipt-${session}`; frame.header.id = row.sessionId;
-    for (let i = 0; i < 20; i++) await adapter.upload(row.sessionId, input(), signal, 'w');
-    await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w'), { code: 'rate_limited' });
+    for (let i = 0; i < 20; i++) await adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted());
+    await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()), { code: 'rate_limited' });
   }
   row.sessionId = 'receipt-last'; frame.header.id = row.sessionId;
-  for (let i = 0; i < 4; i++) await adapter.upload(row.sessionId, input(), signal, 'w');
-  await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w'), { code: 'rate_limited' });
+  for (let i = 0; i < 4; i++) await adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted());
+  await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()), { code: 'rate_limited' });
 });
 
 test('retired receipts from other sessions release the host-wide quota without revisiting them', async t => {
   let serial = 0; const live = new Set<string>(), resolved: string[] = [];
   const { adapter, row, frame, signal } = await setup(t, { resolveAgent: async () => { resolved.push(row.sessionId); return { agent: {} }; }, fileUploads: { resolve(_agent, id) { return live.has(id) ? {} : undefined; }, async uploadStream(r) { for await (const _chunk of r.data) {} const receiptId = 'r' + serial++; live.add(receiptId); return { receiptId, file: { attachmentId: 'f', name: 'synthetic.txt', bytes: 3 } }; } } });
   const input = () => ({ size: 3, name: 'synthetic.txt', mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() });
-  for (let session = 0; session < 4; session++) { row.sessionId = `s${session}`; frame.header.id = row.sessionId; for (let i = 0; i < (session === 3 ? 4 : 20); i++) await adapter.upload(row.sessionId, input(), signal, 'w'); }
+  for (let session = 0; session < 4; session++) { row.sessionId = `s${session}`; frame.header.id = row.sessionId; for (let i = 0; i < (session === 3 ? 4 : 20); i++) await adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()); }
   live.clear(); row.sessionId = 'fresh'; frame.header.id = row.sessionId;
-  await adapter.upload(row.sessionId, input(), signal, 'w'); assert.equal(live.size, 1);
+  await adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()); assert.equal(live.size, 1);
 });
 
 test('concurrent exact HTTP replay returns its receipt when the last real adapter quota slot was reserved', async t => {
   const { adapter, row, frame, signal, calls } = await setup(t);
   const input = () => ({ size: 3, name: 'synthetic.txt', mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() });
-  for (let i = 0; i < 19; i++) await adapter.upload(row.sessionId, input(), signal, 'w');
+  for (let i = 0; i < 19; i++) await adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted());
   const root = dirname(frame.header.cwd), host = await startHostServer({ adapter, config: { bind: '127.0.0.1', port: 0, allowInsecureLoopback: true, hostName: 'Synthetic', statePath: join(root, 'state.sqlite'), workspaces: [{ id: 'w', name: 'Synthetic', path: frame.header.cwd }] } });
   t.after(() => host.close()); const { baseUrl } = await host.start();
-  const device = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['w'], executeWorkspaceIds: ['w'] }).pairingToken, 'Synthetic'), headers = { Authorization: 'Bearer ' + device.deviceToken };
+  const device = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['w'], executeWorkspaceIds: ['w'] }).pairingToken, 'Synthetic', () => {}), headers = { Authorization: 'Bearer ' + device.deviceToken };
   const pick = await fetch(`${baseUrl}/v1/sessions/${row.sessionId}/uploads`, { method: 'POST', headers: { ...headers, 'Content-Type': 'text/plain' }, body: 'abc' }); assert.equal(pick.status, 201); const { uploadId } = await pick.json();
   let releaseFirst!: () => void, releaseSecond!: () => void, enteredFirst!: () => void, enteredSecond!: () => void;
   const firstGate = new Promise<void>(r => { releaseFirst = r; }), secondGate = new Promise<void>(r => { releaseSecond = r; });
@@ -309,7 +309,7 @@ test('batch file quota reservations are atomic and release only unused upload sl
   const { adapter, row, signal } = await setup(t);
   const reservation = await adapter.reserveFileUploads(row.sessionId, 20, signal, 'w');
   await assert.rejects(adapter.reserveFileUploads(row.sessionId, 1, signal, 'w'), { code: 'rate_limited' });
-  await adapter.upload(row.sessionId, { reservation, size: 3, name: 'synthetic.txt', mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() }, signal, 'w');
+  await adapter.upload(row.sessionId, { reservation, size: 3, name: 'synthetic.txt', mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() }, signal, 'w', () => signal.throwIfAborted());
   reservation.release(); reservation.release();
   const remaining = await adapter.reserveFileUploads(row.sessionId, 19, signal, 'w');
   await assert.rejects(adapter.reserveFileUploads(row.sessionId, 1, signal, 'w'), { code: 'rate_limited' }); remaining.release();
@@ -318,16 +318,16 @@ test('batch file quota reservations are atomic and release only unused upload sl
 test('proven retired send receipts do not consume orphan receipt lifetime quota', async t => {
   const { adapter, row, signal } = await setup(t, { resolveAgent: async () => ({ agent: {} }), fileUploads: { resolve() { return undefined; }, async uploadStream(r) { for await (const _chunk of r.data) {} return { receiptId: 'receipt', file: { attachmentId: 'f', name: 'synthetic.txt', bytes: 3 } }; } } });
   for (let i = 0; i < 25; i++) {
-    const uploaded = await adapter.upload(row.sessionId, { size: 3, name: 'synthetic.txt', mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() }, signal, 'w');
-    await adapter.prompt(row.sessionId, 'Synthetic', requestId, signal, 'w', { delivery: 'queue', attachments: [uploaded] });
+    const uploaded = await adapter.upload(row.sessionId, { size: 3, name: 'synthetic.txt', mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() }, signal, 'w', () => signal.throwIfAborted());
+    await adapter.prompt(row.sessionId, 'Synthetic', requestId, signal, 'w', { delivery: 'queue', attachments: [uploaded] }, () => signal.throwIfAborted());
   }
 });
 
 test('dedup ACK cannot release unconsumed file receipt reservations', async t => {
   const { adapter, row, signal } = await setup(t, { resolveAgent: async () => ({ agent: {} }), fileUploads: { resolve() { return {}; }, async uploadStream(r) { for await (const _chunk of r.data) {} return { receiptId: 'receipt', file: { attachmentId: 'f', name: 'synthetic.txt', bytes: 3 } }; } } });
   const input = () => ({ size: 3, name: 'synthetic.txt', mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() });
-  for (let i = 0; i < 20; i++) { const uploaded = await adapter.upload(row.sessionId, input(), signal, 'w'); await adapter.prompt(row.sessionId, 'duplicate', requestId, signal, 'w', { attachments: [uploaded] }); }
-  await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w'), { code: 'rate_limited' });
+  for (let i = 0; i < 20; i++) { const uploaded = await adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()); await adapter.prompt(row.sessionId, 'duplicate', requestId, signal, 'w', { attachments: [uploaded] }, () => signal.throwIfAborted()); }
+  await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()), { code: 'rate_limited' });
 });
 
 test('receipt budget releases only proven retired receipts and retains uncertain failures', async t => {
@@ -335,11 +335,11 @@ test('receipt budget releases only proven retired receipts and retains uncertain
   const fileUploads = { resolve(_agent: unknown, id: string) { return receipts.has(id) ? {} : undefined; }, async uploadStream(r: any) { for await (const _chunk of r.data) {} if (fail) throw new Error('Synthetic uncertain commit'); const receiptId = 'receipt-' + serial++; receipts.add(receiptId); return { receiptId, file: { attachmentId: 'file', name: 'synthetic.txt', bytes: 3 } }; } };
   const { adapter, row, signal } = await setup(t, { fileUploads, resolveAgent: async () => ({ agent: {} }) });
   const input = () => ({ size: 3, name: 'synthetic.txt', mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() });
-  for (let i = 0; i < 20; i++) await adapter.upload(row.sessionId, input(), signal, 'w');
-  await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w'), { code: 'rate_limited' });
-  receipts.delete('receipt-0'); await adapter.upload(row.sessionId, input(), signal, 'w');
-  receipts.delete('receipt-1'); fail = true; await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w'), /Synthetic uncertain commit/); fail = false;
-  await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w'), { code: 'rate_limited' });
+  for (let i = 0; i < 20; i++) await adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted());
+  await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()), { code: 'rate_limited' });
+  receipts.delete('receipt-0'); await adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted());
+  receipts.delete('receipt-1'); fail = true; await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()), /Synthetic uncertain commit/); fail = false;
+  await assert.rejects(adapter.upload(row.sessionId, input(), signal, 'w', () => signal.throwIfAborted()), { code: 'rate_limited' });
 });
 
 test('visible images use verified binary store reads without controller base64 conversion', async t => {
@@ -367,12 +367,12 @@ test('adapter uploads via plugin service, sends server-owned prompt parts and re
   const { adapter, signal, row, calls, frame } = await setup(t);
   frame.records.push({ type: 'event', event: { seq: 8, time: 1700000000008, type: 'user/message', surfaceOp: 'append', data: { id: 'visible-image', source: { kind: 'user' }, content: [{ type: 'image', attachment: { attachmentId: 'image', mediaType: 'image/png', bytes: 3, name: 'synthetic.png' } }] } } }); frame.cursor = 8;
   const input = { size: 3, name: 'synthetic.png', mime: 'image/png', data: (async function* () { yield Buffer.from('abc'); })() };
-  const uploaded = await adapter.upload(row.sessionId, input, signal, 'w');
-  await adapter.prompt(row.sessionId, '', requestId, signal, 'w', { delivery: 'queue', attachments: [uploaded] });
+  const uploaded = await adapter.upload(row.sessionId, input, signal, 'w', () => signal.throwIfAborted());
+  await adapter.prompt(row.sessionId, '', requestId, signal, 'w', { delivery: 'queue', attachments: [uploaded] }, () => signal.throwIfAborted());
   assert.equal(calls.at(-1).content[1].type, 'image'); assert.equal(calls.at(-1).content[1].data, 'YWJj');
-  const file = await adapter.upload(row.sessionId, { ...input, mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() }, signal, 'w');
-  await adapter.prompt(row.sessionId, '', requestId, signal, 'w', { delivery: 'queue', attachments: [file] }); assert.deepEqual(calls.at(-1).content[1], { type: 'file', receiptId: 'receipt' });
+  const file = await adapter.upload(row.sessionId, { ...input, mime: 'text/plain', data: (async function* () { yield Buffer.from('abc'); })() }, signal, 'w', () => signal.throwIfAborted());
+  await adapter.prompt(row.sessionId, '', requestId, signal, 'w', { delivery: 'queue', attachments: [file] }, () => signal.throwIfAborted()); assert.deepEqual(calls.at(-1).content[1], { type: 'file', receiptId: 'receipt' });
   assert.equal(Buffer.from((await adapter.image(row.sessionId, 'image', signal, 'w')).data).toString(), 'abc');
   await assert.rejects(adapter.image(row.sessionId, 'image', signal, 'wrong'), { code: 'not_found' });
-  row.origin = 'subagent'; await assert.rejects(adapter.upload(row.sessionId, input, signal, 'w'), { code: 'not_found' });
+  row.origin = 'subagent'; await assert.rejects(adapter.upload(row.sessionId, input, signal, 'w', () => signal.throwIfAborted()), { code: 'not_found' });
 });

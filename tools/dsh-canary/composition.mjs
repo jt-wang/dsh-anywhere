@@ -24,7 +24,9 @@ const GATEWAY_LINES = /^(?:0\.2\.2(?:-rc\.(?:0|[1-9]\d*))?|0\.2\.3(?:-(?:alpha|b
 const later = version => isDshSemver(version) && compareDshVersions(version, UNVERIFIED_FROM) >= 0 && isCompatibleDshVersion(version);
 export const trialComposition = version => later(version) && !isVerifiedDshVersion(version);
 export const usesGatewayComposition = version => GATEWAY_LINES.test(version) || later(version);
-export const checksAlphaNativeRelay = version => ['0.2.3-alpha.2', '0.2.3-alpha.3'].includes(version);
+export const checksAlphaNativeRelay = version => ['0.2.3-alpha.2', '0.2.3-alpha.3'].includes(version) || (usesGatewayComposition(version) && compareDshVersions(version, '0.3.0-0') >= 0);
+/** 0.3.0 split the Cordis session store plugin into dsh-session-store and session data into dsh-session-data-persisted. */
+export const usesSessionStore = version => usesGatewayComposition(version) && compareDshVersions(version, '0.3.0-0') >= 0;
 /** 0.2.3-alpha.3 renamed dsh-tool-executor-native to dsh-tool-registry-native (`setExecutor` became `setRoot`) and
  * replaced `ctx.tools.schemas()` with `getAll()` (alpha.3 docs/upgrade-guide/v0.2.3-alpha.2/tool-registry-roots). */
 export const usesRegistryRoots = version => usesGatewayComposition(version) && compareDshVersions(version, '0.2.3-alpha.3') >= 0;
@@ -49,7 +51,7 @@ export function officialLoader(runtimeRoot) {
   const require = createRequire(path.join(runtimeRoot, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'));
   const evidence = [];
   let installedVersion;
-  const allowed = new Set(['cordis', 'cordis-plugin-loader', 'cordis-plugin-include', 'dsh-app-boot', 'dsh-agent-preset-registry', 'dsh-agent-preset', 'dsh-api-workspace-controller', 'dsh-credentials', 'dsh-subagent', 'dsh-subagent-fork-in-process', 'dsh-subagent-spawn-in-process', ...COMPONENTS.map(([id]) => id), 'dsh-api-remote-access', 'dsh-working-directory', 'dsh-api-gateway', 'dsh-tool-executor-native', 'dsh-tool-registry-native', 'dsh-tool-todo', 'dsh-session-projection-cache', 'dsh-session-persistence-jsonl', 'dsh-storage-json', 'dsh-fs-local', 'dsh-attachment-local']);
+  const allowed = new Set(['cordis', 'cordis-plugin-loader', 'cordis-plugin-include', 'dsh-app-boot', 'dsh-agent-preset-registry', 'dsh-agent-preset', 'dsh-api-workspace-controller', 'dsh-credentials', 'dsh-subagent', 'dsh-subagent-fork-in-process', 'dsh-subagent-spawn-in-process', ...COMPONENTS.map(([id]) => id), 'dsh-session-store', 'dsh-session-data-persisted', 'dsh-api-remote-access', 'dsh-working-directory', 'dsh-api-gateway', 'dsh-tool-executor-native', 'dsh-tool-registry-native', 'dsh-tool-todo', 'dsh-session-projection-cache', 'dsh-session-persistence-jsonl', 'dsh-storage-json', 'dsh-fs-local', 'dsh-attachment-local']);
   for (const id of ['dsh-host-webserver', 'dsh-host-authentication-token']) allowed.add(id);
   return {
     evidence,
@@ -87,7 +89,21 @@ export async function composeRuntime(loader, directories, { compression = 'none'
     // 0.2.1-rc.2 adds required remote-access and working-directory services to the composition.
     const rc2Extras = [['dsh-api-remote-access', {}], ['dsh-working-directory', { defaultDirectory: directories.workspace }]];
     const components = usesGatewayComposition(version)
-      ? [...COMPONENTS.map(([id, config]) => [id, id === 'dsh-tools' ? {} : config]), [toolRoot(version), {}], ...rc2Extras, ['dsh-api-gateway', {}]]
+      ? [
+          ...COMPONENTS.map(([id, config]) => {
+            if (id === 'dsh-tools') return [id, {}];
+            if (usesSessionStore(version)) {
+              if (id === 'dsh-session') return ['dsh-session-store', {}];
+              if (id === 'dsh-agent-loop') return [id, { maxParallelToolCalls: 1 }];
+              if (id === 'dsh-api-session-controller') return [id, {}];
+            }
+            return [id, config];
+          }),
+          ...(usesSessionStore(version) ? [['dsh-session-data-persisted', {}]] : []),
+          [toolRoot(version), {}],
+          ...rc2Extras,
+          ['dsh-api-gateway', {}],
+        ]
       : rc2Family(version) ? [...COMPONENTS, ...rc2Extras] : COMPONENTS;
     for (const [id, config] of [
       ...components,

@@ -27,7 +27,7 @@ async function setup(t: TestContext, withProgress: boolean, sources?: Sources) {
   const url = (await host.start()).baseUrl;
   // Closed before the folder goes: Windows cannot delete the open state database.
   t.after(async () => { await host.close(); await progress?.close(); rmSync(base, { recursive: true, force: true }); });
-  const pair = (grants: { readWorkspaceIds: string[]; executeWorkspaceIds: string[] }) => host.state.consumePairing(host.state.createPairing(grants).pairingToken, 'Synthetic phone').deviceToken;
+  const pair = (grants: { readWorkspaceIds: string[]; executeWorkspaceIds: string[] }) => host.state.consumePairing(host.state.createPairing(grants).pairingToken, 'Synthetic phone', () => {}).deviceToken;
   const owner = pair({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] });
   const reader = pair({ readWorkspaceIds: ['*'], executeWorkspaceIds: [] });
   const partial = pair({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: ['alpha'] });

@@ -24,6 +24,7 @@ const list = { type: 'server-response', rpcId: 'x', result: { ok: true, value: {
 ] } } }
 ;(globalThis as any).fetch = async (url: string) => {
   if (mode !== 'online') throw new Error('no answer')
+  if (String(url).endsWith('/v1/capabilities')) return new Response(JSON.stringify({ capabilities: { control: true } }))
   if (String(url).endsWith('/api/session/list')) return new Response(JSON.stringify(list), { status: 200, headers: { 'content-type': 'application/json' } })
   return new Response('{}', { status: 404 })
 }

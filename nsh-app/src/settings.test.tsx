@@ -1,7 +1,7 @@
 // The phone's Settings page (src/settings.tsx): which computer it is linked to and how, the
 // appearance, the language and the notifications, and Unlink. Headless: the test plays the shell and the computer.
 import { expect, open, test } from 'nsh/test'
-import { APK_URL, UPDATE_GUIDE_URL } from './updates.ts'
+import { UPDATE_GUIDE_URL } from './updates.ts'
 import { HOST_VERSION } from '../../host/src/phone.ts'
 
 const ORIGIN = 'http://127.0.0.1:40001/dsh'
@@ -11,7 +11,7 @@ const ok = (value: unknown) => ({ body: { type: 'server-response', rpcId: 'x', r
 const listed = (version: string) => ok({ status: 'listed', installed: '0.8.11', versions: [{ version, tags: ['latest'], prerelease: false, bundle: true }], omitted: 0 })
 const onNpm = (version: string) => ({ [`POST ${ORIGIN}/api/pluginManager/listVersions`]: () => listed(version) })
 
-async function settings(granted: boolean, offline = false, info: () => unknown = () => ({ version: '2.4.9', build: '314' }), extra: Record<string, unknown> = {}, platform: 'ios' | 'android' = 'ios', caps: Record<string, unknown> = {}, network: Record<string, () => unknown> = {}) {
+async function settings(granted: boolean, offline = false, info: () => unknown = () => ({ version: '2.4.9', build: '314' }), extra: Record<string, unknown> = {}, platform: 'ios' | 'android' = 'ios', caps: Record<string, unknown> = {}, network: Record<string, (req: { body?: string }) => unknown> = {}) {
   // Connected (a socket that opens) unless offline: the route shows only while the computer answers.
   const app = await open(offline ? '../App.tsx' : './fixtures/connected/App.tsx', {
     platform,
@@ -57,6 +57,32 @@ for (const platform of ['ios', 'android'] as const) {
     }
   })
 }
+
+test('Dodo uses the computer’s answer and hides its chat when off', async () => {
+  let enabled = true; const writes: boolean[] = []
+  const app = await settings(true, false, undefined, {}, 'ios', { capabilities: { dodo: true, dodoSettings: true } }, {
+    [`POST ${ORIGIN}/companion/dodo/settings`]: req => {
+      const args = JSON.parse(req.body!).payload.args
+      if ('enabled' in args) { writes.push(args.enabled); if (writes.length > 1) enabled = args.enabled }
+      return ok({ enabled })
+    },
+    [`POST ${ORIGIN}/companion/dodo/status`]: () => ok(enabled ? { state: 'ready', workspaceId: 'private', conversations: [{ session: 'host/dodo', title: 'Dodo' }], watching: {} } : { state: 'off', workspaceId: 'private' }),
+    [`POST ${ORIGIN}/api/session/list`]: () => ok({ items: [{ sessionId: 'dodo', projections: { values: { agentPreset: 'dodo' } }, updatedAt: 1 }, { sessionId: 's1', updatedAt: 2 }] }),
+  })
+  for (let i = 1; i <= 2; i++) {
+    await app.waitUntil(() => app.enabled('id:dodo-enabled')); await app.press('id:dodo-enabled')
+    await app.waitUntil(() => writes.length === i && app.enabled('id:dodo-enabled'))
+  }
+  expect(writes).toEqual([false, false])
+  await app.back(); await app.waitFor('id:session-s1')
+  expect(app.shows('id:dodo-row-dodo') || app.shows('id:session-dodo') || app.shows('text:Update DSH Anywhere')).toBe(false)
+})
+for (const [control, reason] of [[false, 'Only a phone that may change this computer can turn Dodo on or off.'], [true, 'Update DSH Anywhere on the computer to turn Dodo on or off.']] as const) test(`Dodo setting explains: ${reason}`, async () => {
+  const app = await settings(true, false, undefined, {}, 'ios', { capabilities: { dodo: true, control, ...(!control && { dodoSettings: true }) } }, {
+    [`POST ${ORIGIN}/companion/dodo/settings`]: () => ok({ enabled: true }),
+  })
+  await app.waitFor(`text:${reason}`); expect(app.enabled('id:dodo-enabled')).toBe(false)
+})
 
 test('Settings says which computer the phone is linked to, how, and the versions on it', async () => {
   const app = await settings(true)
@@ -192,11 +218,14 @@ for (const platform of ['ios', 'android'] as const) {
 
     // 0.1.10 against 0.1.9 is newer by numbers, older as text.
     const ahead = await settings(true, false, app('0.1.9'), {}, platform, { release: '0.1.10' })
-    await ahead.waitFor('text:DSH Anywhere 0.1.10 is available')
     if (platform === 'android') {
-      await ahead.press('id:update-action')
-      expect(ahead.openedUrls()).toEqual([APK_URL])
+      await ahead.host.send('update.state', { state: 'upToDate', current: '0.1.9', latest: '', error: '', progress: 0, autoUpdate: false, canInstall: false, verified: false })
+      await ahead.waitFor('text:0.1.9 (12)')
+      expect(ahead.shows('id:update-notice')).toBe(false)
+      expect(ahead.shows('text:DSH Anywhere 0.1.10 is available')).toBe(false)
+      await ahead.press('id:settings-app-version'); await ahead.waitFor('text:You’re up to date')
     } else {
+      await ahead.waitFor('text:DSH Anywhere 0.1.10 is available')
       expect(ahead.shows('text:Your computer runs a newer version than this app. Update DSH Anywhere in TestFlight.')).toBe(true)
       expect(ahead.shows('id:update-action')).toBe(false)
     }

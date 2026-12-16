@@ -18,12 +18,13 @@ function App() {
   let complete: ((value: any) => void) | undefined, follow: ((v: unknown) => void) | undefined
   const catalog = () => ({ maxAudioBytes: 4194304, maxDurationSeconds: 120, selection: { providerId: 'local', language: 'auto' },
     providers: [{ id: 'local', name: 'SenseVoiceSmall (INT8)', location: 'host-local', languages: ['auto'],
+      downloadSources: ['https://huggingface.co', 'https://hf-mirror.com'],
       setupEstimate: { recommendedDiskBytes: 1e9, expectedMemoryBytes: 1e9, minimumMinutes: 1, maximumMinutes: 10 },
-      preparation: world().phase === 'downloading' ? { phase: 'downloading', completedBytes: 96e6, totalBytes: 240e6, steps: [{ kind: 'check', status: 'complete' }, { kind: 'model', status: 'running' }] } : { phase: world().phase, ...(world().reason ? { reason: world().reason } : {}) } }] })
+      preparation: world().phase === 'downloading' ? { phase: 'downloading', completedBytes: 96e6, totalBytes: 240e6, steps: [{ kind: 'check', status: 'complete' }, { kind: 'model', status: 'running' }] } : { phase: world().phase, reason: world().reason, download: world().download } }] })
   host.on('fixture.follow', () => follow?.(catalog()))
   const error = (code: string) => Object.assign(new Error(code), { code })
-  const io: Pick<VoiceIo, 'client' | 'call'> = {
-    client: () => ({
+  const computer: ReturnType<VoiceIo['client']> = {
+      companion: async () => ({ freeBytes: 2e9, folder: '~/example-models' }) as any,
       rpc: async (name) => {
         try { host.post('fixture.rpc', { name }) } catch {}
         if (name === 'speech/catalog') {
@@ -47,7 +48,9 @@ function App() {
         return { text: 'Synthetic transcript' } as any
       },
       stream: (_endpoint, _args, onItem) => { follow = onItem; return () => { follow = undefined } },
-    }),
+  }
+  const io: Pick<VoiceIo, 'client' | 'call'> = {
+    client: () => computer,
     call: async (name, args) => {
       try { host.post('fixture.call', { name }) } catch {}
       if (name === 'voice.permission') return { state: world().permission } as any

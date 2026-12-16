@@ -48,7 +48,8 @@ final class Notify {
         NotificationChannel decisions = new NotificationChannel(DECISIONS, context.getString(R.string.channel_decisions), NotificationManager.IMPORTANCE_HIGH);
         NotificationChannel watching = new NotificationChannel(WATCHING, context.getString(R.string.channel_watching), NotificationManager.IMPORTANCE_LOW);
         watching.setShowBadge(false);
-        for (NotificationChannel c : new NotificationChannel[] { answers, decisions, watching }) {
+        NotificationChannel updates = new NotificationChannel("updates", context.getString(R.string.channel_updates), NotificationManager.IMPORTANCE_DEFAULT);
+        for (NotificationChannel c : new NotificationChannel[] { answers, decisions, watching, updates }) {
             c.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE); // the lock screen shows the public version only
             manager.createNotificationChannel(c); // an existing channel keeps the person's own settings
         }

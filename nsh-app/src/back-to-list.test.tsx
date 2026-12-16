@@ -13,7 +13,7 @@ async function phone(lists: () => { body: unknown; delay?: number }) {
   const app = await open('../App.tsx', {
     clock: {},
     host: { handlers: { 'link.state': paired, 'network.state': { online: true }, 'app.state': { active: true } } },
-    network: { [`POST ${ORIGIN}/api/session/list`]: lists },
+    network: { 'GET http://127.0.0.1:40001/v1/capabilities': { body: { capabilities: { control: true } } }, [`POST ${ORIGIN}/api/session/list`]: lists },
   })
   await app.setViewport(390, 844)
   await app.clock.runFor(1_000)

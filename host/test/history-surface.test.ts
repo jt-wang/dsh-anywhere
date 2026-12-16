@@ -87,12 +87,12 @@ test('new contiguous control events reuse immutable ancestry without new backwar
 test('three queued tool events recover one cut once and later events share the snapshot cache', async t => {
   const fixture = historyCases[1]!, records = historyRecords(fixture), h = await recovered(t, records, fixture.firstSeq);
   const state = new HostState(join(h.dir, 'notifications.sqlite'));
-  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['synthetic-workspace'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic');
+  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['synthetic-workspace'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic', () => {});
   const source = h.adapter.notifications()!; let proofs = 0;
   const evidence = source.evidence; source.evidence = (...args) => { proofs++; return evidence(...args); };
   const feed = new NotificationFeed(state, source);
   try {
-    await feed.start(); feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }); await feed.idle();
+    await feed.start(); feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {}); await feed.idle();
     for (let n = 1; n <= 3; n++) records.push({ type: 'event', event: { seq: fixture.cursor + n, time: Date.now(), type: 'tool/call', data: { callId: `call-${n}`, name: 'read' } } });
     for (const { event } of records.slice(-3)) h.notify({ seq: event.seq, time: event.time, type: event.type });
     await feed.idle();

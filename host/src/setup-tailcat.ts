@@ -30,7 +30,7 @@ export async function setupTailcat(options: TailcatSetupOptions): Promise<{ base
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
   const hostId = randomBytes(16).toString('hex'), identity = generateServerIdentity(`h-${hostId}.dsh.invalid`);
-  await privateDirectory(dir); await privateDirectory(join(dir, 'state')); await privateDirectory(join(dir, 'invitations'));
+  await privateDirectory(dir, 'local-setup'); await privateDirectory(join(dir, 'state'), 'local-setup'); await privateDirectory(join(dir, 'invitations'), 'local-setup');
   const certPath = join(dir, 'tls-cert.pem'), keyPath = join(dir, 'tls-key.pem');
   await privateWrite(keyPath, identity.keyPem); await privateWrite(certPath, identity.certPem);
   const raw: LocalHostConfiguration = { dshVersion: version, hostName: (options.hostName ?? 'DSH Anywhere companion').trim(), workspaceSource: 'dsh-registry', bind: '127.0.0.1', port,

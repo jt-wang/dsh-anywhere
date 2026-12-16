@@ -41,15 +41,27 @@ test('no speech model: the sheet explains the download before any microphone use
   const app = await start({ phase: 'unprepared' })
   await app.press('id:voice-start'); await app.waitFor('id:voice-sheet-download')
   expect(shows(app, 'Download the speech model on your computer')).toBe(true)
-  expect(shows(app, 'Needs about 1 GB free on the computer · 1–10 minutes')).toBe(true)
+  expect(shows(app, 'Needs about 1 GB free on the computer. 1–10 minutes')).toBe(true)
   expect(called(app)).toEqual([])
   await app.press('id:voice-sheet-download'); await app.waitFor('id:voice-sheet-preparing')
   expect(asked(app).includes('speech/prepare')).toBe(true)
   await app.waitFor('text:Downloading the speech model… 96 / 240 MB')
+  expect(app.texts()).toContain('Downloading with automatic source selection')
   await app.host.send('fixture.set', { phase: 'standby' }); await app.host.send('fixture.follow', {})
   await app.waitFor('id:voice-sheet-ready')
+  expect(app.texts()).toContain('Downloaded with automatic source selection')
   await app.press('id:voice-sheet-record'); await app.waitFor('id:voice-timer')
   await app.press('id:voice-cancel')
+})
+
+test('a download that fails in the background gives its reason and retry on the voice sheet', async () => {
+  const app = await start({ phase: 'unprepared' })
+  await app.press('id:voice-start'); await app.press('id:voice-sheet-download'); await app.waitFor('id:voice-sheet-preparing')
+  await app.host.send('fixture.set', { phase: 'failed', download: { reason: 'http', source: 'https://hf-mirror.com', status: 503 } }); await app.host.send('fixture.follow', {})
+  await app.waitFor('text:The download service returned HTTP 503. Try again later or use another source.')
+  expect(shows(app, 'China mirror (hf-mirror.com)')).toBe(true)
+  expect(app.shows('id:speech-other-local')).toBe(false)
+  await app.press('id:voice-sheet-download'); await app.waitFor('id:voice-sheet-preparing')
 })
 
 test('voice input off on the computer: one tap turns it on there and goes straight on to the model download', async () => {

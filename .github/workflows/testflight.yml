@@ -149,6 +149,18 @@ jobs:
       - name: Build Tailcat without signing credentials
         shell: bash
         run: IOS_ONLY=1 tools/build-tailcat.sh
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Pin the published companion before archiving
+        shell: bash
+        run: |
+          version=$(node -p "require('./nsh-app/nsh.json').version")
+          [[ "$version" == "$DSH_VERSION" ]] || { echo "requested version $DSH_VERSION does not match source version $version" >&2; exit 1; }
+          # 0.1.26 predates the pin and keeps its original publish order.
+          if [[ "$version" != '0.1.26' ]]; then
+            node tools/required-companion.mjs write && node tools/required-companion.mjs check
+          fi
       - name: Sign, archive and check IPA (no Apple API)
         id: archive
         run: python3 nsh-app/ios/testflight_ci.py archive

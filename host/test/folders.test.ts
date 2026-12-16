@@ -36,7 +36,7 @@ async function setup(t: TestContext) {
   const host = await startHostServer({ config, adapter, folderHome: dirs.home });
   const base = (await host.start()).baseUrl;
   t.after(async () => { await host.close(); rmSync(dirs.base, { recursive: true, force: true }); });
-  const pair = (grants: { readWorkspaceIds: string[]; executeWorkspaceIds: string[] }) => host.state.consumePairing(host.state.createPairing(grants).pairingToken, 'Synthetic phone').deviceToken;
+  const pair = (grants: { readWorkspaceIds: string[]; executeWorkspaceIds: string[] }) => host.state.consumePairing(host.state.createPairing(grants).pairingToken, 'Synthetic phone', () => {}).deviceToken;
   const owner = pair({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] });
   const raw = (method: string, args: Record<string, unknown>, token: string | null = owner) => fetch(`${base}/dsh/companion/${method}`, {
     method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },

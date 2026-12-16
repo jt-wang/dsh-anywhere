@@ -3,18 +3,22 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { runAdminCli } from './cli.ts';
+import type { DESKTOP_ADMIN_PREFIX } from './dsh-relay.ts';
+import type { HostState } from './state.ts';
+import { HostError } from './errors.ts';
 import { HOST_VERSION } from './phone.ts';
 import { invitationQrSvg } from './qr.ts';
 
 /** One authenticated browser Fetch route registered on the DSH shared /api channel. */
 export interface MobileAdminRoute {
-  readonly path: string;
+  readonly path: `${typeof DESKTOP_ADMIN_PREFIX}${string}`;
   readonly methods: readonly ('GET' | 'HEAD' | 'POST')[];
   readonly requestBody: 'buffered' | 'streaming';
   readonly fetch: (request: Request) => Promise<Response>;
 }
 
 interface AdminOptions {
+  readonly state: HostState;
   readonly configPath: string;
   readonly dshVersion: string;
   readonly transport: 'tailcat' | 'direct';
@@ -196,11 +200,28 @@ export function createMobileAdminRoutes(options: AdminOptions): MobileAdminRoute
     try { body = await request.json(); } catch { return failure(400, 'invalid_request', 'The revoke request is not valid JSON.'); }
     const deviceId = (body as { deviceId?: unknown })?.deviceId;
     if (typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId)) return failure(400, 'invalid_request', 'A device id is required.');
-    const result = await run(['revoke', '--config', options.configPath, '--device', deviceId]);
-    if (result.code !== 0) {
-      return codeOf(result.error) === 'not_found' ? failure(404, 'not_found', 'That phone is not active.') : failure(503, 'unavailable', 'The phone could not be revoked.');
-    }
+    try { if (!options.state.revokeDevice(deviceId, () => { request.signal.throwIfAborted(); })) return failure(404, 'not_found', 'That phone is not active.'); }
+    catch { return failure(503, 'unavailable', 'The phone could not be revoked.'); }
     return json(200, { revoked: true });
+  };
+
+  const grant = async (request: Request): Promise<Response> => {
+    let body: unknown;
+    try { body = await request.json(); } catch { return failure(400, 'invalid_request', 'The grant request is not valid JSON.'); }
+    if (typeof body !== 'object' || body === null || Array.isArray(body) || Object.keys(body).length !== 2) {
+      return failure(400, 'invalid_request', 'The grant request is invalid.');
+    }
+    const { deviceId, allowChanges } = body as { deviceId?: unknown; allowChanges?: unknown };
+    if (typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId) || typeof allowChanges !== 'boolean') {
+      return failure(400, 'invalid_request', 'A device id and a boolean allowChanges are required.');
+    }
+    try {
+      const { grants } = options.state.replaceDeviceGrants(deviceId, ({ readWorkspaceIds }) => ({ readWorkspaceIds, executeWorkspaceIds: allowChanges ? readWorkspaceIds : [] }));
+      return json(200, { grants });
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'not_found') return failure(404, 'not_found', 'That phone is not active.');
+    }
+    return failure(503, 'unavailable', "The phone's access could not be changed.");
   };
 
   return [
@@ -209,6 +230,7 @@ export function createMobileAdminRoutes(options: AdminOptions): MobileAdminRoute
     { path: '/api/dsh-anywhere/phone-changes', methods: ['GET'], requestBody: 'buffered', fetch: phoneChanges },
     { path: '/api/dsh-anywhere/pair', methods: ['POST'], requestBody: 'buffered', fetch: pair },
     { path: '/api/dsh-anywhere/revoke', methods: ['POST'], requestBody: 'buffered', fetch: revoke },
+    { path: '/api/dsh-anywhere/grant', methods: ['POST'], requestBody: 'buffered', fetch: grant },
     { path: '/api/dsh-anywhere/pairing', methods: ['POST'], requestBody: 'buffered', fetch: pairing },
     { path: '/api/dsh-anywhere/pairing/answer', methods: ['POST'], requestBody: 'buffered', fetch: answer },
     { path: '/api/dsh-anywhere/pairing/cancel', methods: ['POST'], requestBody: 'buffered', fetch: cancel },

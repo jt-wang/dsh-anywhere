@@ -12,7 +12,7 @@ test('the sample presents a PNG after its answer and the companion serves it by 
   try {
     expect((await client.computer()).presented).toBe(true)
     const snapshot = await new Promise<unknown>(resolve => client.stream('session/follow', { request: { address: { sessionId } } }, resolve))
-    const fold = new Fold(true); fold.apply(snapshot)
+    const fold = new Fold({ sample: true }); fold.apply(snapshot)
     const rows = fold.rows(), delivery = rows.at(-1)
     expect(rows.slice(-2).map(row => row.kind)).toEqual(['assistant', 'presented'])
     if (delivery?.kind !== 'presented') throw new Error('Expected a presented file')

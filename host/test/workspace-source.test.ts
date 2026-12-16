@@ -134,7 +134,7 @@ test('registry API lists new/renamed projects and all-scope sessions live, omits
   const adapter = await createDshAdapter({ dshVersion: '0.2.0-rc.2', sessionController: controller, workspaceSource: source });
   const host = await startHostServer({ config, adapter, workspaceSource: source });
   t.after(async () => { adapter.dispose(); await host.close(); await rm(dir, { recursive: true, force: true }); });
-  const paired = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] }).pairingToken, 'Synthetic phone');
+  const paired = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] }).pairingToken, 'Synthetic phone', () => {});
   const base = (await host.start()).baseUrl;
   const request = (path: string, body?: unknown) => fetch(`${base}/v1${path}`, { headers: { authorization: `Bearer ${paired.deviceToken}`, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
   assert.deepEqual((await (await request('/workspaces')).json()).items, [{ id: ALPHA, name: 'Альфа (демо)', canExecute: true }]);
@@ -174,7 +174,7 @@ test('listed metadata cannot cross alpha-only grants when a junction cwd retarge
   const adapter = await createDshAdapter({ dshVersion: '0.2.0-rc.2', sessionController: controller, workspaceSource: source });
   const host = await startHostServer({ config, adapter, workspaceSource: source });
   t.after(async () => { adapter.dispose(); await host.close(); await rm(dir, { recursive: true, force: true }); });
-  const pair = (id: string) => host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: [id], executeWorkspaceIds: [] }).pairingToken, 'Synthetic phone');
+  const pair = (id: string) => host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: [id], executeWorkspaceIds: [] }).pairingToken, 'Synthetic phone', () => {});
   const alphaDevice = pair(ALPHA), betaDevice = pair(BETA), base = (await host.start()).baseUrl;
   const list = async (token: string) => {
     const response = await fetch(`${base}/v1/sessions`, { headers: { authorization: `Bearer ${token}` } });
@@ -210,15 +210,20 @@ test('mutations reject a registry workspace remap at the server-to-adapter admis
   adapter.createSession = async (...args) => { projectId = BETA; return create(...args); };
   const host = await startHostServer({ config, adapter, workspaceSource: source });
   t.after(async () => { adapter.dispose(); await host.close(); await rm(dir, { recursive: true, force: true }); });
-  const device = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: [ALPHA], executeWorkspaceIds: [ALPHA] }).pairingToken, 'Synthetic alpha-only phone');
+  const device = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: [ALPHA], executeWorkspaceIds: [ALPHA] }).pairingToken, 'Synthetic alpha-only phone', () => {});
   const base = (await host.start()).baseUrl;
   for (const [suffix, body] of [['/session-fixture/messages', { text: 'Never dispatch into beta' }], ['/session-fixture/cancellations', { expectedCursor: 7 }], ['', { workspaceId: ALPHA }]] as const) {
     projectId = ALPHA;
     const requestId = randomUUID();
     const response = await fetch(`${base}/v1/sessions${suffix}`, { method: 'POST', headers: { authorization: `Bearer ${device.deviceToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ ...body, requestId }) });
-    const result = await settled(response, () => fetch(`${base}/v1/commands/${requestId}`, { headers: { authorization: `Bearer ${device.deviceToken}` } }));
-    assert.ok([404, 202].includes(result.httpStatus));
-    assert.equal(result.receipt.status, 'rejected');
+    let receipt = await response.json();
+    assert.ok([404, 202].includes(response.status));
+    if (response.status === 202 && receipt.status === 'pending') {
+      const deadline = Date.now() + 10_000;
+      while (host.state.getCommand(device.deviceId, requestId)?.receipt.status === 'pending' && Date.now() < deadline) await delay(10);
+      receipt = host.state.getCommand(device.deviceId, requestId)?.receipt;
+    }
+    assert.equal(receipt.status, 'rejected');
     assert.equal(host.state.getCommand(device.deviceId, requestId)?.receipt.status, 'rejected');
   }
   assert.deepEqual({ prompts, cancels, creates }, { prompts: 0, cancels: 0, creates: 0 });
@@ -234,7 +239,7 @@ test('registry create with a preset attaches once and duplicate requestId return
   const adapter = await createDshAdapter({ dshVersion: '0.2.0-rc.2', sessionController: controller, workspaceSource: source, agentPresets: { async remoteExportList() { return { presets: [{ id: 'synthetic-preset', name: 'Synthetic preset' }] }; } } });
   const host = await startHostServer({ config, adapter, workspaceSource: source });
   t.after(async () => { adapter.dispose(); await host.close(); await rm(dir, { recursive: true, force: true }); });
-  const device = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] }).pairingToken, 'Synthetic phone');
+  const device = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] }).pairingToken, 'Synthetic phone', () => {});
   const base = (await host.start()).baseUrl, requestId = randomUUID();
   const create = (presetId: string) => fetch(`${base}/v1/sessions`, { method: 'POST', headers: { authorization: `Bearer ${device.deviceToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ requestId, workspaceId: ALPHA, presetId }) });
   const first = await settled(await create('synthetic-preset'), () => fetch(`${base}/v1/commands/${requestId}`, { headers: { authorization: `Bearer ${device.deviceToken}` } })); assert.ok([201, 202].includes(first.httpStatus));
@@ -255,7 +260,7 @@ test('standalone registry administration supports all-scope pairing/grants only 
   assert.doesNotMatch(output + errors, /pairingToken|accessToken|token_hash/);
   const state = new HostState(config.statePath);
   t.after(async () => { state.close(); await rm(dir, { recursive: true, force: true }); });
-  const device = state.consumePairing(invitation.pairingToken, 'Synthetic phone');
+  const device = state.consumePairing(invitation.pairingToken, 'Synthetic phone', () => {});
   assert.deepEqual(state.getDevice(device.deviceId)?.grants, { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] });
   output = ''; errors = '';
   assert.equal(await runAdminCli(['grant', '--config', configPath, '--device', device.deviceId, '--read', 'all'], io), 0);

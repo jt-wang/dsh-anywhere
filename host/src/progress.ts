@@ -6,6 +6,7 @@
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { HostError } from './errors.ts';
+import type { Check } from './types.ts';
 
 export type Route = { provider: string; model: string };
 export interface JudgeInput { route: Route; system: string; user: string; signal: AbortSignal }
@@ -44,7 +45,7 @@ export interface Progress {
   event(sessionId: string, event: unknown): void;
   list(signal: AbortSignal): Promise<ProgressView>;
   settings(): ProgressSettings;
-  configure(change: Partial<ProgressSettings>): Promise<ProgressSettings>;
+  configure(change: Partial<ProgressSettings>, check: Check): Promise<ProgressSettings>;
   /** Resolves when every history read, judgement and write started so far has finished. */
   idle(): Promise<void>;
   close(): Promise<void>;
@@ -170,6 +171,8 @@ const READS_AT_ONCE = 8, READ_TIMEOUT_MS = 10_000, LIST_MS = 12_000;
 export async function createProgress(options: { dir: string; sources: ProgressSources; judgeTimeoutMs?: number; readTimeoutMs?: number; listMs?: number; log?: (message: string) => void }): Promise<Progress> {
   const { dir, sources } = options, file = join(dir, 'jobs.json'), judgeTimeoutMs = options.judgeTimeoutMs ?? 30_000, readTimeoutMs = options.readTimeoutMs ?? READ_TIMEOUT_MS, listMs = options.listMs ?? LIST_MS;
   let store: StoreFile = { version: 1, settings: { judge: false, language: 'en' }, chats: {} };
+  let closed = false;
+  const machine: Check = () => { if (closed) throw new HostError('unavailable'); };
   // No file yet starts empty. A file that is there but cannot be read (no permission, a folder) or does
   // not parse is kept aside like an unreadable one, never written over.
   let text: string | undefined, there = false;
@@ -181,6 +184,7 @@ export async function createProgress(options: { dir: string; sources: ProgressSo
     else {
       // Kept aside, not overwritten: the jobs and the setting in it may still be read by hand.
       const aside = `${file}.unreadable-${Date.now()}`;
+      machine();
       await rename(file, aside).then(() => options.log?.(`Progress: ${file} could not be read; kept as ${aside}, starting over`),
         (error: unknown) => options.log?.(`Progress: ${file} could not be read, nor kept aside (${String(error)}); starting over`));
     }
@@ -238,25 +242,32 @@ export async function createProgress(options: { dir: string; sources: ProgressSo
   // land out of order (configure() used to write beside a debounced save).
   // A write that fails removes its temporary file (one was left per failed save) and is logged once.
   let saveTimer: ReturnType<typeof setTimeout> | undefined, saving: Promise<void> = Promise.resolve(), writes = 0, failedLogged = false;
-  const write = async () => {
+  const write = async (check: Check, change?: Partial<ProgressSettings>) => {
+    check();
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.${++writes}.tmp`;
+    const settings = { ...store.settings, ...change };
     try {
-      await writeFile(tmp, JSON.stringify(store), { mode: 0o600 });
+      const data = JSON.stringify({ ...store, settings });
+      check();
+      await writeFile(tmp, data, { mode: 0o600 });
+      check();
       await rename(tmp, file);
+      store.settings = settings;
     } catch (error) {
+      machine();
       await unlink(tmp).catch(() => {});
       if (!failedLogged) { failedLogged = true; options.log?.(`Progress: ${file} could not be saved (${String(error)}); later saves try again`); }
       throw error;
     }
   };
   /** Queue a write now; the returned promise rejects if this write fails. */
-  const writeNext = () => { const next = saving.then(write, write); saving = next.catch(() => {}); return next; };
+  const writeNext = (check: Check, change?: Partial<ProgressSettings>) => { const next = saving.then(() => write(check, change)); saving = next.catch(() => {}); return next; };
   const save = () => {
     if (saveTimer) return;
-    saveTimer = setTimeout(() => { saveTimer = undefined; track(writeNext()).catch(() => {}); }, 50);
+    saveTimer = setTimeout(() => { saveTimer = undefined; track(writeNext(machine)).catch(() => {}); }, 50);
   };
-  const flush = async () => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = undefined; writeNext().catch(() => {}); } await saving; };
+  const flush = async () => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = undefined; writeNext(machine).catch(() => {}); } await saving; };
 
   const record = (sessionId: string) => store.chats[sessionId] ??= newRecord();
   const insert = (r: ChatRecord, mark: Mark) => {
@@ -464,12 +475,12 @@ export async function createProgress(options: { dir: string; sources: ProgressSo
       } finally { own.end(); }
     },
     settings: () => ({ ...store.settings }),
-    async configure(change) {
+    async configure(change, check) {
       if (change.judge !== undefined && typeof change.judge !== 'boolean') throw new HostError('invalid_request');
       if (change.language !== undefined && !PROGRESS_LANGUAGES.includes(change.language)) throw new HostError('invalid_request');
-      store.settings = { ...store.settings, ...change };
-      if (saveTimer) { clearTimeout(saveTimer); saveTimer = undefined; }
-      await writeNext();
+      closing.signal.throwIfAborted();
+      check();
+      await writeNext(check, { ...change });
       return { ...store.settings };
     },
     async idle() { while (work.size) await Promise.all([...work]); await flush(); },
@@ -478,6 +489,7 @@ export async function createProgress(options: { dir: string; sources: ProgressSo
       closing.abort();
       await Promise.allSettled([...work]);
       await flush();
+      closed = true;
     },
   };
 }

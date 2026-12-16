@@ -1,16 +1,27 @@
 // The NSH app (../nsh.json) in one full-screen NshView, without push or modules.
 plugins { id 'com.android.application' }
 def app = new groovy.json.JsonSlurper().parse(rootProject.file('../nsh.json'))
+def updateSource = providers.gradleProperty('dshUpdateSource').getOrElse('')
+if (updateSource && (!(updateSource ==~ /http:\/\/127\.0\.0\.1:[0-9]+/) || System.getenv('DSH_ANDROID_KEYSTORE'))) {
+    throw new GradleException('dshUpdateSource requires a loopback HTTP port and no release keystore.')
+}
+def internalSource = providers.gradleProperty('dshInternalSource')
+if (internalSource.isPresent() && (!(internalSource.get() ==~ /http:\/\/127\.0\.0\.1:[0-9]+\/dsh\|[A-Za-z0-9_-]{43}/) || System.getenv('DSH_ANDROID_KEYSTORE'))) {
+    throw new GradleException('dshInternalSource requires a loopback bridge and test token, and no release keystore.')
+}
 android {
     namespace 'dev.dshmobile.nsh'
     compileSdk 36
+    buildFeatures { buildConfig true }
     defaultConfig {
+        buildConfigField 'String', 'UPDATE_SOURCE', '""'
+        buildConfigField 'String', 'INTERNAL_SOURCE', '""'
         applicationId app.id
         minSdk 28
         targetSdk 36
         versionCode app.build as int
         versionName app.version
-        manifestPlaceholders = [appName: app.name]
+        manifestPlaceholders = [appName: 'DSH Anywhere']
         ndk { abiFilters 'arm64-v8a' } // phones and Apple-silicon emulators; the other ABIs only add size
     }
     // The release key never enters the repo: DSH_ANDROID_KEYSTORE names a PKCS12 file whose store and key share the
@@ -20,7 +31,13 @@ android {
     signingConfigs {
         if (keystore) release { storeFile file(keystore); storeType 'PKCS12'; storePassword password; keyAlias 'release'; keyPassword password }
     }
-    buildTypes { release { minifyEnabled false; signingConfig keystore ? signingConfigs.release : signingConfigs.debug } }
+    buildTypes {
+        debug {
+            buildConfigField 'String', 'UPDATE_SOURCE', groovy.json.JsonOutput.toJson(updateSource)
+            buildConfigField 'String', 'INTERNAL_SOURCE', groovy.json.JsonOutput.toJson(internalSource.getOrElse(''))
+        }
+        release { minifyEnabled false; signingConfig keystore ? signingConfigs.release : signingConfigs.debug }
+    }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     packaging { jniLibs { useLegacyPackaging false } }
 }

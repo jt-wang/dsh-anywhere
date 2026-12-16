@@ -19,9 +19,9 @@ export async function serve({ runtime, directories, runRoot, projectRoot, option
     listPresets: adapter.listPresets.bind(adapter), listSessions: adapter.listSessions.bind(adapter),
     snapshot: adapter.snapshot.bind(adapter), watch: adapter.watch.bind(adapter),
     createSession: adapter.createSession.bind(adapter), cancel: adapter.cancel.bind(adapter),
-    prompt(sessionId, text, requestId, signal, expectedWorkspaceId) {
+    prompt(sessionId, text, requestId, signal, expectedWorkspaceId, options, check) {
       if (text !== ANDROID_PROMPT && text !== PROMPTS.cancel && text !== PROMPTS.mobileCancel) throw new HostError('invalid_request');
-      return adapter.prompt(sessionId, text, requestId, signal, expectedWorkspaceId);
+      return adapter.prompt(sessionId, text, requestId, signal, expectedWorkspaceId, options, check);
     },
   };
   let host;

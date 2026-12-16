@@ -1,6 +1,6 @@
 // Approvals and questions for this chat, pinned above the composer (where Claude Code and Codex put permission
 // prompts): they never scroll away while the agent waits.
-import { Scroll, signal, Text, View, windowSize, type Bounds } from 'nsh'
+import { Scroll, signal, Text, View, windowSize, type Bounds, type JSX } from 'nsh'
 import { Input, TextView } from 'nsh/base'
 import { approvalAnswer, questionAnswer, type Request } from './events.ts'
 import { toolLabel } from './fold.ts'
@@ -8,11 +8,12 @@ import { answer, asks, pending } from './state.ts'
 import { readable, S } from './strings.ts'
 import { haptic, Icon } from './ui.tsx'
 
-export function Asks(props: { sessionId: string; onError: (m: string) => void }) {
+type Source = () => JSX.Element
+export function Asks(props: { sessionId: string; source?: Source; onError: (m: string) => void }) {
   const requests = () => { asks(); return pending.forSession(props.sessionId) }
   return (
     <View class="gap-2 pb-2">
-      {requests().map((r, index) => (r.kind === 'approval' ? <ApprovalCard request={r} attention={index === 0} onError={props.onError} /> : <QuestionCard request={r} attention={index === 0} onError={props.onError} />))}
+      {requests().map((r, index) => (r.kind === 'approval' ? <ApprovalCard request={r} source={props.source} attention={index === 0} onError={props.onError} /> : <QuestionCard request={r} source={props.source} attention={index === 0} onError={props.onError} />))}
     </View>
   )
 }
@@ -26,7 +27,7 @@ const button = (primary: boolean) => `flex-1 min-h-[44px] py-2 items-center just
 const buttonStyle = { borderRadius: CONTROL_RADIUS }
 type Layout = (e: { bounds: Bounds }) => void
 
-export function ApprovalCard(props: { request: Extract<Request, { kind: 'approval' }>; attention?: boolean; onError: (m: string) => void; onCardLayout?: Layout; onRowLayout?: Layout; onButtonLayout?: Layout }) {
+export function ApprovalCard(props: { request: Extract<Request, { kind: 'approval' }>; source?: Source; attention?: boolean; onError: (m: string) => void; onCardLayout?: Layout; onRowLayout?: Layout; onButtonLayout?: Layout }) {
   const busy = signal(false)
   const reply = async (allow: boolean) => {
     busy.set(true)
@@ -35,6 +36,7 @@ export function ApprovalCard(props: { request: Extract<Request, { kind: 'approva
   }
   return (
     <View class={card} style={cardStyle} onLayout={props.onCardLayout} testID={`approval-${props.request.eventId}`}>
+      {props.source?.()}
       <If when={props.attention ?? true}><AttentionLabel /></If>
       <Text class="text-foreground text-[15px] leading-[21px] font-medium">{S.allowTool(toolLabel(props.request.tool))}</Text>
       {props.request.reason ? <Text class="text-muted-foreground text-[13px] leading-[18px] line-clamp-4">{props.request.reason}</Text> : null}
@@ -46,7 +48,7 @@ export function ApprovalCard(props: { request: Extract<Request, { kind: 'approva
   )
 }
 
-function QuestionCard(props: { request: Extract<Request, { kind: 'question' }>; attention?: boolean; onError: (m: string) => void }) {
+function QuestionCard(props: { request: Extract<Request, { kind: 'question' }>; source?: Source; attention?: boolean; onError: (m: string) => void }) {
   const picks = signal<Record<string, { selected?: string[]; custom?: string }>>({})
   const busy = signal(false)
   const toggle = (id: string, label: string, multi: boolean) => { haptic('tick'); picks.update((p) => {
@@ -60,6 +62,7 @@ function QuestionCard(props: { request: Extract<Request, { kind: 'question' }>; 
   }
   return (
     <View class={card} style={cardStyle} testID={`question-${props.request.eventId}`}>
+      {props.source?.()}
       <If when={props.attention ?? true}><AttentionLabel /></If>
       {props.request.questions.map((q) => (
         <View class="gap-2">
@@ -96,5 +99,5 @@ function QuestionCard(props: { request: Extract<Request, { kind: 'question' }>; 
 
 /** One local attention glyph; the caption, command and answer buttons remain neutral. */
 function AttentionLabel() {
-  return <View class="flex-row items-center gap-[6px]"><Icon name="message" size={14} class="tint-attention" /><Text class="text-muted-foreground text-[12px] leading-[18px]">{S.waiting}</Text></View>
+  return <View class="flex-row items-center gap-[6px]"><Icon name="message" size={14} class="tint-amber-500" /><Text class="text-muted-foreground text-[12px] leading-[18px]">{S.waiting}</Text></View>
 }

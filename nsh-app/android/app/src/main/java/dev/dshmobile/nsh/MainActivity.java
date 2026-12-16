@@ -68,10 +68,14 @@ public final class MainActivity extends Activity {
         network.attach(app); // whether the phone has a network (`network.state`, `network`)
         notify = new Notify(this);
         notify.attach(app); // what the app tells the person while away (`notify.*`, `app.state`)
+        Update.get(this).attach(app);
+        UpdateJob.schedule(this);
         String pair = pairText(getIntent()), open = openChat(getIntent());
         if (pair != null) app.setParams(java.util.Map.of("pair", pair));
         else if (open != null) app.setParams(java.util.Map.of("open", open)); // opened from a chat's notification
+        else if (getIntent().getBooleanExtra(Update.EXTRA,false)) app.setParams(java.util.Map.of("update",true));
         app.loadAssetBundle("nsh");
+        Update.get(this).check(false);
     }
 
     /** Draw behind the system bars: the app gets them as `safeArea()` (as nsh's AppActivity does). */
@@ -118,6 +122,7 @@ public final class MainActivity extends Activity {
         String pair = pairText(intent), open = openChat(intent);
         if (pair != null) app.send("pair", java.util.Map.of("text", pair));
         else if (open != null) app.send("notify.open", java.util.Map.of("id", open)); // a chat's notification tapped
+        else if (intent.getBooleanExtra(Update.EXTRA,false)) app.send("update.open", java.util.Map.of());
     }
 
     private static String openChat(android.content.Intent intent) {
@@ -126,7 +131,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override
-    protected void onStart() { super.onStart(); if (voice != null) voice.active(true); if (diagnostics != null) diagnostics.active(true); if (notify != null) notify.activeChanged(true); }
+    protected void onStart() { super.onStart(); if (voice != null) voice.active(true); if (diagnostics != null) diagnostics.active(true); if (notify != null) notify.activeChanged(true); Update.get(this).refresh(); }
 
     @Override
     protected void onStop() { if (voice != null) voice.active(false); if (diagnostics != null) diagnostics.active(false); if (notify != null) notify.activeChanged(false); super.onStop(); }
@@ -164,6 +169,7 @@ public final class MainActivity extends Activity {
         if (voice != null) voice.active(false);
         if (network != null) network.detach();
         if (diagnostics != null) diagnostics.detach();
+        Update.get(this).detach(app);
         app.destroy();
         super.onDestroy();
     }

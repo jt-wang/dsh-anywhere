@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="channel_updates">アプリの更新</string>
+    <string name="update_available">DSH Anywhere %1$s に更新できます</string>
+    <string name="update_available_internal">DSH Anywhere の内部テスト版 %1$s に更新できます</string>
+    <string name="update_open_body">タップして更新内容を確認。</string>
+    <string name="update_ready">DSH Anywhere %1$s をダウンロードしました</string>
+    <string name="update_ready_internal">DSH Anywhere の内部テスト版 %1$s をダウンロードしました</string>
+    <string name="update_install_body">タップしてインストール。</string>
     <string name="done">完了</string>
-    <string name="app_label">DSH</string>
+    <string name="app_label">DSH Anywhere</string>
     <string name="channel_answers">回答の完了</string>
     <string name="channel_decisions">エージェントからの確認</string>
     <string name="channel_watching">バックグラウンドで監視を続ける</string>

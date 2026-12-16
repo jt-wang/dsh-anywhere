@@ -1,12 +1,24 @@
 import { host, mount, signal, Text, View } from 'nsh'
 import { ChatScreen } from '../../chat.tsx'
 import { bytesOf } from '../../attach.ts'
-import { network, settings } from '../../state.ts'
+import { catalogAnswered, dsh, heard, network, settings } from '../../state.ts'
+import { ActionSheetHost } from '../../ui.tsx'
+import { createComputerStore, SELF } from '../../computer-settings.ts'
+import { SelfSection } from '../../computer-settings.tsx'
+import { ComputerGroupRow } from '../../settings.tsx'
+import { CompanionUpdateHost } from '../../companion-update.tsx'
+import { enableAuto, loadPrefs } from '../../prefs.ts'
+import { PresentedCard } from '../../presented.tsx'
+import { SessionsScreen } from '../../sessions.tsx'
 import { png, zip } from './sample.ts'
 
 const origin = 'http://127.0.0.1:40001/dsh', params = host.params ?? {}
 const cases = ['Ready', 'Loading', 'Failed', 'Missing', 'Preview limit', 'Send limit', 'Old companion', 'Offline']
-const scenario = signal(String(params.scenario ?? 'Ready')), computer = signal(false)
+const update = String(params.update ?? ''), scenario = signal(String(params.scenario ?? (update ? 'Old companion' : 'Ready')))
+const sessions = params.surface === 'sessions' || update === 'banner'
+const pin = { version: String(params.requiredVersion ?? '0.8.17'), integrity: params.noIntegrity ? undefined : 'sha512-' + 'A'.repeat(86) + '==' }
+const timing = { pollMs: Number(params.pollMs ?? 50), timeoutMs: Number(params.timeoutMs ?? 1200) }
+let running = update === 'command' ? '0.8.6' : update === 'legacy' ? '0.8.12' : update === 'npm' ? pin.version : '0.8.16', down = false, lastRequest: unknown, chatRunning = update === 'running' || params.activeChat === true
 const files = [{ path: '/sample/chart.png', description: 'Colour study (PNG)' }, { path: '/sample/archive.zip' }]
 let seq = 0, fail = true
 const event = (type: string, data: unknown) => ({ type: 'event', event: { seq: ++seq, time: 1700000000000 + seq * 1000, type, data } })
@@ -19,8 +31,35 @@ const refused = (code: string) => json({ result: { ok: false, error: { code } } 
 const external = globalThis.fetch
 globalThis.fetch = (async (input, init) => {
   const url = String(input), mode = scenario()
+  if (params.record && init?.body) {
+    const request = JSON.parse(String(init.body)); void host.call('fixture.request', { method: url.split('/dsh/')[1], args: request.payload.args }).catch(() => {})
+  }
   if (params.external && (url.includes('/companion/presented/') || url.endsWith('/capabilities'))) return external(input, init)
-  if (url.endsWith('/capabilities')) return json({ capabilities: { presented: mode !== 'Old companion' } })
+  if (url.endsWith('/capabilities')) {
+    if (down) throw Error('disconnected')
+    if (update === 'offline') setTimeout(() => network.set(false), 100)
+    return json({ hostVersion: running, capabilities: { dodo: sessions, presented: mode !== 'Old companion' || running === pin.version, selfUpdate: !['legacy','command'].includes(update), control: update !== 'readOnly' } })
+  }
+  if (url.endsWith('/dodo/status')) return ok({ state: 'ready', workspaceId: 'private', conversations: [], running: false, waiting: 0, watching: {} })
+  if (url.endsWith('/session/list')) return ok({ items: [{ sessionId: 'sample-task', running: chatRunning, ...(sessions ? { projections: { values: { title: 'Colour study' } } } : { origin: 'subagent' }) }] })
+  if (url.endsWith('/v1/workspaces') || url.includes('/v1/sessions?')) return json({ items: [] })
+  if (url.endsWith('/listBundles')) return ok([{ name: SELF, version: running, update: 'registry' }])
+  if (url.endsWith('/listVersions')) return ok({ status: 'listed', registry: 'https://registry.npmjs.org/', versions: [{ version: '0.8.18', bundle: update === 'npm' }, { version: pin.version }] })
+  if (url.endsWith('/self/status')) return ok({ running, requestId: lastRequest, phase: 'settled', application: 'applied', verified: true })
+  if (url.endsWith('/self/update') || url.endsWith('/updateBundle')) {
+    lastRequest = JSON.parse(String(init?.body)).payload.args.requestId
+    if (update === 'restart') return ok({ result: { application: 'restart-required' }, verified: true })
+    // The companion's answers (host/src/self-update.ts): installed but not the pin, turned off or not confirmed off; or
+    // npm's package did not match, so nothing was installed.
+    if (update === 'verify' || update === 'verifyOpen') return ok({ step: 'verify', result: { application: 'failed', error: { code: 'update_integrity_mismatch' } }, restore: { application: update === 'verify' ? 'disabled' : 'unconfirmed' } })
+    if (update === 'mismatch') return refused('update_package_mismatch')
+    if (update === 'refused') return refused('update_version_refused')
+    if (update === 'override') return refused('update_registry_override')
+    // DSH's real shape: the install failure kind is in packageResult.kind, error.code is DSH's own code.
+    if (['disk','download','failed'].includes(update)) return ok({ from: '0.8.16', to: '0.8.17', step: 'install', result: { changed: false, application: 'failed', stage: 'install', target: '@jt-wang/dsh-anywhere@0.8.17', error: { code: 'operation-error' }, packageResult: { kind: update === 'disk' ? 'disk-full' : 'network' } }, restore: { changed: true, application: 'applied' } })
+    if (update === 'notBack') down = true; else running = JSON.parse(String(init?.body)).payload.args.version
+    throw Error('companion stopped before replying')
+  }
   if (!url.includes('/companion/presented/')) return ok({ groups: [], values: {} })
   const ref = JSON.parse(String(init?.body)).payload.args
   if (Object.keys(ref).sort().join() !== 'index,seq,sessionId' || ref.seq !== 4 || ref.sessionId !== mode || ![0,1].includes(ref.index)) return refused('invalid-reference')
@@ -43,10 +82,31 @@ class Socket {
 ;(globalThis as any).WebSocket = Socket
 function App() {
   settings.set({ origin, key: 'synthetic' })
-  const cycle = () => { const next = cases[(cases.indexOf(scenario()) + 1) % cases.length]!; fail = true; computer.set(false); network.set(next !== 'Offline'); scenario.set(next) }
+  catalogAnswered(true)
+  if (sessions) {
+    const ready = signal(false)
+    if (params.neverConnected) network.set(false)
+    void Promise.all([loadPrefs(), params.neverConnected ? undefined : dsh().computer()]).then(() => ready.set(true))
+    return <View class="flex-1 bg-background pt-[env(safe-area-inset-top)]">
+      <SessionsScreen onOpen={() => {}} newChat={() => false} onNewChatClosed={() => {}} update={{ pin, ...timing }} />
+      <If when={params.record && ready()}><View testID="fixture-companion-ready" class="h-px" /></If>
+      <CompanionUpdateHost pin={pin} {...timing} /><ActionSheetHost />
+    </View>
+  }
+  if (params.surface === 'settings' || ['settingsRow','switch','autoDone','failed'].includes(update)) {
+    const detail = signal(update !== 'settingsRow')
+    void loadPrefs().then(() => { if (['autoDone','restart','failed','running','npm'].includes(update) || params.auto) enableAuto() })
+    const store = createComputerStore(dsh, { info: () => dsh().computer() }); store.ensure()
+    return <View class="flex-1 p-4 bg-background pt-[env(safe-area-inset-top)]">
+      <If when={detail()} else={<ComputerGroupRow pin={pin} open={() => detail.set(true)} />}><SelfSection store={store} pin={pin} {...timing} /></If>
+      <If when={update === 'running'}><PresentedCard sessionId={scenario()} file={{ path: files[0]!.path, seq: 4, index: 0 }} pin={pin} />
+        <View role="button" testID="fixture-stop" onPress={() => { chatRunning = false; heard({ type: 'emit', event: 'api-session/status', args: ['sample-task', false] }) }}><Text>Finish sample task</Text></View></If>
+      <CompanionUpdateHost pin={pin} {...timing} /><ActionSheetHost /></View>
+  }
+  const cycle = () => { const next = cases[(cases.indexOf(scenario()) + 1) % cases.length]!; fail = true; network.set(next !== 'Offline'); scenario.set(next) }
   return <View class="flex-1 bg-background pt-[env(safe-area-inset-top)]"><View role="button" testID="scenario" onPress={cycle} class="p-3"><Text class="text-foreground">{scenario()}</Text></View>
-    <If when={computer()}><Text>Computer settings</Text></If>
-    <Each of={[scenario()]} key={s => s}>{s => <ChatScreen sessionId={s()} onTitle={() => {}} onComputer={() => computer.set(true)} />}</Each>
+    <Each of={[scenario()]} key={s => s}>{s => <ChatScreen sessionId={s()} onTitle={() => {}} update={{ pin, ...timing }} />}</Each>
+    <ActionSheetHost />
   </View>
 }
 mount(App)

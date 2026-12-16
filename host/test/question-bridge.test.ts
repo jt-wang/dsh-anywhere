@@ -22,11 +22,11 @@ test('open question bridge races desktop, handles no answerer, expires and does 
   const request = { agent: { session: { id: 'session' } }, wait: { callId: question.callId }, questions: question.questions, signal: abort.signal };
   const pending = listener(request, () => Promise.reject(Object.assign(new Error('Synthetic no provider'), { code: 'NO_PROVIDER' })));
   assert.equal(bridge.pending('other').length, 0); assert.equal(bridge.pending('session').length, 1);
-  assert.equal(bridge.answer('other', question.callId, answer), false);
-  assert.equal(bridge.answer('session', question.callId, answer), true);
-  assert.equal(bridge.answer('session', question.callId, answer), false);
+  assert.equal(bridge.answer('other', question.callId, answer, () => {}), false);
+  assert.equal(bridge.answer('session', question.callId, answer, () => {}), true);
+  assert.equal(bridge.answer('session', question.callId, answer, () => {}), false);
   assert.deepEqual(await pending, answer);
   const desktop = listener(request, async () => answer); assert.deepEqual(await desktop, answer); assert.equal(bridge.pending('session').length, 0);
   const expired = listener(request, () => new Promise(() => {})); abort.abort(); await assert.rejects(expired, { name: 'AbortError' });
-  assert.equal(bridge.answer('session', question.callId, answer), false); bridge.close();
+  assert.equal(bridge.answer('session', question.callId, answer, () => {}), false); bridge.close();
 });

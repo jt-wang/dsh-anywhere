@@ -12,11 +12,11 @@ import type { NotificationSource } from '../src/notifications.ts';
 function setup() {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'notification-review-')));
   const state = new HostState(join(dir, 'state.sqlite'));
-  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: ['alpha'] }).pairingToken, 'Synthetic');
+  const device = state.consumePairing(state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: ['alpha'] }).pairingToken, 'Synthetic', () => {});
   return { dir, state, device };
 }
 function enable(feed: NotificationFeed, device: { deviceId: string }) {
-  feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] });
+  feed.putSettings(device.deviceId, { expectedRevision: 0, enabled: true, projects: [], chats: [] }, () => {});
 }
 
 // Review B1: exercise the real adapter's bounded opening pool, not fake evidence.
@@ -177,7 +177,7 @@ for (const point of [true, false]) test(`disabled last-device page resets pendin
   t.after(async () => { await feed.close(); state.close(); rmSync(dir, { recursive: true, force: true }); });
   await feed.start(); enable(feed, device); await feed.idle();
   listener('pending', { seq: 0, type: 'tool/call', time: Date.now() }); await feed.idle(); const before = await feed.page(device.deviceId);
-  feed.putSettings(device.deviceId, { expectedRevision: 1, enabled: false, projects: [], chats: [] });
+  feed.putSettings(device.deviceId, { expectedRevision: 1, enabled: false, projects: [], chats: [] }, () => {});
   const page = await feed.page(device.deviceId, before.nextCursor);
   assert.equal(page.resetRequired, true); assert.deepEqual(page.pending, []); assert.deepEqual(page.items, []);
   assert.deepEqual((await feed.page(device.deviceId)).pending, []);

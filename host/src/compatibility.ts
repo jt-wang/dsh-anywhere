@@ -1,8 +1,8 @@
 /** DSH ships a pre-release every other day, and DSH Desktop updates itself. A line is verified once inspected and run:
  * 0.2.1 with every tag (rc.3 → rc.5 changed none of the packages the adapter uses, only version numbers in them);
  * 0.2.2 from its release candidates on, because only rc.1 was run (the DSH canary and the packed-plugin load) and
- * alpha.2 left resumed empty sessions in the session list; 0.2.3 with every tag. */
-const LINES = [['0.2.1', ['alpha', 'beta', 'rc']], ['0.2.2', ['rc']], ['0.2.3', ['alpha', 'beta', 'rc']]] as const;
+ * alpha.2 left resumed empty sessions in the session list; 0.2.3 and 0.3.0 with every tag. */
+const LINES = [['0.2.1', ['alpha', 'beta', 'rc']], ['0.2.2', ['rc']], ['0.2.3', ['alpha', 'beta', 'rc']], ['0.3.0', ['alpha', 'beta', 'rc']]] as const;
 const EXACT = ['0.2.0-rc.2'] as const;
 /** Every later version below 1.0.0 is accepted unverified, so the phone stays connected on the day DSH ships a new
  * line. The DSH canary (tools/dsh-canary/compatibility.mjs upcoming) turns red before that line reaches npm; inspect
@@ -17,7 +17,7 @@ const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[
  * SemVer range. DSH checks it with prereleases included (dsh-app-boot evaluatePluginCompatibility) when the package
  * is added, at startup and for each row it inserts. `<x.y.z-alpha.a` bounds each tag to `alpha.<number>`. */
 export const DSH_ENGINES_RANGE = [...EXACT, ...LINES.flatMap(([line, tags]) => [...tags.map(tag => `>=${line}-${tag}.0 <${line}-${tag}.a`), line]), `>=${UNVERIFIED_FROM} <${UNVERIFIED_BELOW}`].join(' || ');
-export const SUPPORTED_DSH_VERSIONS = '0.2.0-rc.2, every 0.2.1 or 0.2.3 release or pre-release, every 0.2.2 release candidate or release, and every later version below 1.0.0';
+export const SUPPORTED_DSH_VERSIONS = '0.2.0-rc.2, every 0.2.1, 0.2.3 or 0.3.0 release or pre-release, every 0.2.2 release candidate or release, and every later version below 1.0.0';
 
 /** Inspected and run by the DSH canary. */
 export function isVerifiedDshVersion(value: string): boolean {

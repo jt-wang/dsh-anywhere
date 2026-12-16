@@ -62,6 +62,19 @@ test('the chat list has the person\'s chats and their forks, as Desktop\'s sideb
   expect(list.map((c) => c.sessionId)).toEqual(['f', 'a'])
 })
 
+test('chat summaries prefer the next model, fall back to the last used model, and omit missing models', () => {
+  const next = { provider: 'sample', model: 'pro', reasoningEffort: 'high' }
+  const lastUsed = { provider: 'sample', model: 'flash' }
+  const [queued, used, unknown] = summaries({ items: [
+    { sessionId: 'queued', updatedAt: 3, projections: { values: { modelSelection: { next, lastUsed } } } },
+    { sessionId: 'used', updatedAt: 2, projections: { values: { modelSelection: { next: null, lastUsed } } } },
+    { sessionId: 'unknown', updatedAt: 1 },
+  ] })
+  expect(queued!.model).toEqual(next)
+  expect(used!.model).toEqual(lastUsed)
+  expect(Object.hasOwn(unknown!, 'model')).toBe(false)
+})
+
 // The wire value is the bare array of turns (dsh-session-turn-outline 0.2.1-rc.3, projection.js: `view: state => state.turns`).
 test('a chat carries the preview of its last answer, as DSH’s turn outline keeps it (up to 120 characters)', () => {
   const [c] = summaries({ items: [{ sessionId: 'a', updatedAt: 1, projections: { values: { title: 'Mine', turnOutline: [
@@ -76,4 +89,12 @@ test('DSH\'s Default workspace is named as Desktop names it', () => {
   const w = new Workspaces()
   w.apply({ type: 'baseline', value: { items: [{ workspaceId: 'd', path: '/home/me/Documents/deepseek-harness/default-workspace', title: 'default-workspace', sessionIds: ['s1'] }, W('a', 'default-workspace', [])], archivedSessionIds: [], pinnedSessionIds: [] } })
   expect(w.list().map((x) => x.title)).toEqual([S.defaultWorkspace, 'default-workspace'])
+  language.set('ja')
+  w.apply({ type: 'upsert', workspace: { workspaceId: 'd', path: 'C:\\sample\\deepseek-harness\\default-workspace\\', title: 'default-workspace', sessionIds: ['s1'] } })
+  expect(w.list()[0]!.title).toBe(S.defaultWorkspace)
+  w.apply({ type: 'upsert', workspace: { workspaceId: 'd', path: '/sample/deepseek-harness/default-workspace', title: 'Renamed project', sessionIds: ['s1'] } })
+  expect(w.list()[0]!.title).toBe('Renamed project')
+  w.apply({ type: 'upsert', workspace: { workspaceId: 'd', path: '/sample/deepseek-harness/default-workspace', title: '', sessionIds: ['s1'] } })
+  expect(w.list()[0]!.title).toBe('default-workspace')
+  language.set('system')
 })

@@ -32,11 +32,15 @@ export const tailcatOnly = signal(false)
 /** On the sample of tryit.ts: no link, nothing leaves the phone, and nothing is kept for the next launch. */
 export const trying = signal(false)
 const socketState = signal<ConnectionState>('connecting')
+export const control = signal<boolean | undefined>(undefined)
+export const readOnly = () => control() === undefined ? offlineCache()?.data.list?.readOnly === true : control() === false
+const catalogState = signal<ConnectionState>('connecting')
+export const catalogAnswered = (answered: boolean) => catalogState.set(answered ? 'online' : 'offline')
 /** Whether Android says the phone has a network (the shell's `network` event). The link runs inside a tunnel whose
  * connections outlive a network change, so the socket alone does not notice the phone going offline. */
 export const network = signal(true)
 export const reachState = (online: boolean, socket: ConnectionState): ConnectionState => (online ? socket : 'offline')
-export const connection = computed(() => (trying() ? 'online' : reachState(network(), socketState())))
+export const connection = computed(() => (trying() ? 'online' : reachState(network(), readOnly() ? catalogState() : socketState())))
 /** What each part last answered (reach.ts), when the next try is, and how the tunnel goes now, for the connection's state. */
 export const check = signal<Check | undefined>(undefined)
 export const retryAt = signal<number | undefined>(undefined)
@@ -87,7 +91,12 @@ export function dsh(): Dsh {
     client.onRetryAt = (at) => retryAt.set(at)
     client.setForeground(appActive())
     client.setRetryEnabled((network() || trying()) && (appActive() || backgroundWatch()))
-    stopEvents = client.stream('$events', {}, (frame) => { heard(frame); pending.apply(frame); asks.update((n) => n + 1) })
+    client.onControl = allowed => {
+      if (client !== made) return
+      control.set(allowed)
+      if (allowed && !stopEvents) stopEvents = made.stream('$events', {}, (frame) => { heard(frame); pending.apply(frame); asks.update((n) => n + 1) })
+      if (!allowed && stopEvents) { stopEvents(); stopEvents = undefined }
+    }
   }
   return client
 }
@@ -97,7 +106,8 @@ const adopt = async (state: LinkState, sample = false) => {
   if (old?.data.identity !== identity) { old?.clear(); offlineCache.set(undefined) }
   // Native pairing may have been removed while this process was not running.
   if (!state.paired && !old) await OfflineCache.discard()
-  trying.set(sample); stopEvents?.(); client?.close(); client = undefined
+  trying.set(sample); stopEvents?.(); stopEvents = undefined; client?.close(); client = undefined
+  control.set(undefined); socketState.set('connecting'); catalogState.set('connecting')
   pending.apply({ type: 'ready', clientId: '' }); asks.update((n) => n + 1)
   check.set(undefined); retryAt.set(undefined); linkPath.set(undefined); lastLook = 0
   if (identity && !offlineCache()) offlineCache.set(await OfflineCache.open(identity))
@@ -143,9 +153,11 @@ async function look() {
     } else {
       // TailPocket's lastFailure only picks the words (reach.ts): nothing here unpairs, forgets or holds on it.
       const [d, f] = await Promise.all([host.call<Check & { error?: string }>('link.diagnose'),
-        host.call<{ reason?: string }>('link.lastFailure').catch(() => undefined)])
+        host.call<{ reason?: string; code?: string; at?: number }>('link.lastFailure').catch(() => undefined)])
       if (d.error) return
-      const failure = failureOf(f?.reason)
+      // A link just rebuilt has no failure of its own until a try on it fails: while the computer still does not
+      // answer, the last one known keeps the words instead of their changing with every rebuild.
+      const failure = failureOf(f?.reason) ?? (!f?.code && !f?.at && d.computer !== 'reachable' ? check()?.failure : undefined)
       check.set({ relay: d.relay, computer: d.computer, ...(failure ? { failure } : {}), ...(d.computer === 'reachable' ? { access: await askComputer() } : {}) })
     }
     // Only the companion itself, over the pinned TLS, refusing this phone's key holds the client.

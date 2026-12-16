@@ -77,7 +77,7 @@ jobs:
         tag: ${{ fromJSON(inputs.version && format('[{0}]', toJSON(inputs.version)) || '["latest","next","alpha"]') }}
     env:
       # Evidence baseline, not an application dependency/version change. Advance only after inspection + semantic runs.
-      DSH_BASELINE: 0.2.2-rc.1
+      DSH_BASELINE: 0.3.0-alpha.1
       DSH_ALPHA_REVIEW: tools/dsh-canary/reviewed-0.2.3-alpha.3.json
       DSH_TARGET: ${{ matrix.tag }}
     steps:
@@ -125,7 +125,7 @@ jobs:
         id: baseline
         run: |
           baseline=$(node -p "JSON.parse(require('fs').readFileSync(process.env.DSH_REPORT + '/channels.json', 'utf8')).baseline")
-          review=tools/dsh-canary/reviewed-rc5.json
+          review=tools/dsh-canary/reviewed-0.3.0-rc.3.json
           if [[ "$baseline" != "$DSH_BASELINE" ]]; then review="$DSH_ALPHA_REVIEW"; fi
           runtime="$HOME/Documents/DeepSeekHarness/cache/dsh-baseline/runtime"
           mkdir -p "$runtime" && cd "$runtime"

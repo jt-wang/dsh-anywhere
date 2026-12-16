@@ -111,6 +111,7 @@ export const KO: Strings = {
   dsh: {
     'client/subagent-controls-unverified': '이 DSH 버전에서는 하위 에이전트 제어를 사용할 수 없습니다. DSH Anywhere를 업데이트하세요.',
     'session/fork-unavailable': '이 채팅에는 완료된 턴이 없습니다',
+    'session/model-unavailable': '컴퓨터에서 이 모델을 사용할 수 없습니다. 다른 모델을 선택하세요.',
     'session/migration-required': '분기하기 전에 컴퓨터에서 원래 채팅을 열어 마이그레이션을 완료하세요.',
     'directory-picker/outside-home': '휴대폰에서는 홈 폴더와 작업 공간의 폴더만 열 수 있습니다.',
     'directory-picker/not-found': '이 폴더는 더 이상 없습니다.', 'directory-picker/not-directory': '폴더가 아닙니다.',

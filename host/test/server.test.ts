@@ -87,7 +87,7 @@ for (const transport of ['http', 'tls'] as const) for (const how of ['half-close
     t.after(async () => { await host.close(); rmSync(dir, { recursive: true, force: true }); }); // closed first: Windows cannot delete an open database
     const port = Number(new URL((await host.start()).baseUrl).port);
     const offer = host.state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] });
-    const { deviceToken } = host.state.consumePairing(offer.pairingToken, 'Fixture phone');
+    const { deviceToken } = host.state.consumePairing(offer.pairingToken, 'Fixture phone', () => {});
     const tls = transport === 'tls' ? { name, ca: identity.certPem } : undefined;
     for (let round = 0; round < 3; round++) {
       const { socket, status } = await rawStream(port, deviceToken, tls);
@@ -247,7 +247,7 @@ test('notification heartbeat and revoke remain responsive while a page lookup is
     const part = await Promise.race([reader.read(), new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(Error('heartbeat starved by lookup')), 1500); })]).finally(() => clearTimeout(timeout));
     const frame = new TextDecoder().decode(part.value);
     assert.match(frame, /: heartbeat/, 'an awaited page must not starve liveness');
-    host.state.revokeDevice(deviceId);
+    host.state.revokeDevice(deviceId, () => {});
   } finally { gate.resolve(); await reader.cancel(); }
 });
 
@@ -304,6 +304,35 @@ test('prompt admission bypasses a five-second catalog and retains point authoriz
   assert.equal(prompts, 1);
 });
 
+test('snapshot GET exposes only Dodo origin from upstream user rpcIds', async t => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'snapshot-origin-')));
+  const frame = structuredClone(opening); frame.header.cwd = dir;
+  const user = frame.records.find(r => r.event.type === 'user/message')!;
+  const adapter = await createDshAdapter({ dshVersion: '0.2.0-rc.2', workspaces: [{ id: 'alpha', name: 'Alpha', path: dir }],
+    sessionHeader: async () => frame.header, sessionStatus: () => ({ running: false, updatedAt: 0 }),
+    sessionController: { async list() { return { items: [] }; }, async *follow() { yield frame; }, async page() { return {}; }, async projections() { return frame.projections; },
+      async prompt() {}, async create() { throw Error('not used'); }, cancel() {} } });
+  t.after(() => { adapter.dispose(); rmSync(dir, { recursive: true, force: true }); });
+  const { request, pair } = await setup(t, adapter), { deviceToken } = await pair();
+  const uuid = randomUUID();
+  for (const [id, origin] of [['dodo-inbox-private', 'dodo-inbox'], ['dodo-start-private', 'dodo'], ['ordinary-private', undefined], [uuid, undefined]]) {
+    user.event.data.source!.rpcId = id!;
+    const response = await request('/sessions/session-fixture', deviceToken); assert.equal(response.status, 200);
+    const body = await response.json(), message = body.messages.find((m: any) => m.role === 'user');
+    assert.equal(message.origin, origin); assert.equal(message.requestId, id === uuid ? uuid : undefined);
+    if (id !== uuid) assert.ok(!JSON.stringify(body).includes(id!));
+  }
+});
+
+test('GET command receipt requires current execute access', async t => {
+  const { host, request, pair } = await setup(t), { deviceToken, deviceId } = await pair();
+  const requestId = randomUUID();
+  assert.equal((await request('/sessions/s-alpha/messages', deviceToken, 'POST', { requestId, text: 'Sample' })).status, 200);
+  assert.equal((await request('/commands/' + requestId, deviceToken)).status, 200);
+  host.state.replaceDeviceGrants(deviceId, { readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] });
+  const denied = await request('/commands/' + requestId, deviceToken); assert.equal(denied.status, 404); assert.equal((await denied.json()).error.code, 'not_found');
+});
+
 test('SSE admission validates and publishes the first watch snapshot without a separate reconstruction', async t => {
   const adapter = new TestAdapter(); let snapshots = 0, watches = 0;
   const get = adapter.snapshot.bind(adapter);
@@ -353,7 +382,7 @@ for (const lane of ['', '/events']) test(`a broken point ${lane || 'GET'} hides 
   t.after(async () => { held?.release.resolve(); adapter.dispose(); await host?.close(); rmSync(dir, { recursive: true, force: true }); });
   host = await startHostServer({ config: { hostName: 'Synthetic broken read', bind: '127.0.0.1', port: 0, statePath: join(dir, 'state.sqlite'), allowInsecureLoopback: true, workspaces }, workspaceSource: source, adapter });
   const { baseUrl } = await host.start();
-  const device = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic phone');
+  const device = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic phone', () => {});
   const get = (id: string) => fetch(`${baseUrl}/v1/sessions/${id}${lane}`, { headers: { Authorization: `Bearer ${device.deviceToken}` }, signal: AbortSignal.timeout(5000) });
   const denied = await get('s-beta');
   assert.equal(denied.status, 404); assert.equal((await denied.json()).error.code, 'not_found');
@@ -367,7 +396,7 @@ for (const lane of ['', '/events']) test(`a broken point ${lane || 'GET'} hides 
   assert.equal(catalogs, 0); assert.equal(headers, 2, 'archival short-circuits without header I/O; other failures use fresh metadata');
   // The upstream error is shared, but admission is not: denied and permitted
   // devices observing the same broken opening must receive different envelopes.
-  const other = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['beta'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic beta phone');
+  const other = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['beta'], executeWorkspaceIds: [] }).pairingToken, 'Synthetic beta phone', () => {});
   const before = openings;
   held = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
   const a = get('s-beta'); await held.entered.promise;
@@ -422,7 +451,7 @@ for (const lane of ['', '/events']) test(`revocation during a pending fast ${lan
   adapter.snapshot = async id => { entered.resolve(); await release.promise; return snapshot(id); };
   const { host, request, pair } = await setup(t, adapter), { deviceId, deviceToken } = await pair();
   const pending = request('/sessions/s-alpha' + lane, deviceToken);
-  await entered.promise; host.state.revokeDevice(deviceId); release.resolve();
+  await entered.promise; host.state.revokeDevice(deviceId, () => {}); release.resolve();
   const response = await pending;
   assert.equal(response.status, 401); assert.doesNotMatch(JSON.stringify(await response.json()), /Fixture only/);
 });
@@ -593,7 +622,7 @@ test('local CLI initializes state and issues only intentional invitation output;
   assert.equal(invitation.baseUrl, 'http://127.0.0.1:9443');
   assert.equal(Buffer.from(invitation.pairingToken, 'base64url').length, 32);
   const state = new HostState(config.statePath);
-  const paired = state.consumePairing(invitation.pairingToken, 'Admin fixture');
+  const paired = state.consumePairing(invitation.pairingToken, 'Admin fixture', () => {});
   output = '';
   assert.equal(await runAdminCli(['devices', '--config', configPath], io), 0);
   assert.match(output, /Admin fixture/);
@@ -707,7 +736,7 @@ test('revocation during pre-dispatch authorization persists rejection without up
   const sending = request('/sessions/s-alpha/messages', deviceToken, 'POST', { requestId, text: 'Must not dispatch' });
   await started;
   const external = new HostState(config.statePath);
-  external.revokeDevice(deviceId); external.close();
+  external.revokeDevice(deviceId, () => {}); external.close();
   release(); await done;
   assert.equal((await sending).status, 401);
   assert.equal(host.state.getCommand(deviceId, requestId)?.receipt.status, 'rejected');
@@ -821,7 +850,7 @@ test('idle permission rechecks cannot republish obsolete history across an async
   }, archivedSessionIds() { return new Set<string>(); } };
   const host = await startHostServer({ config: { workspaceSource: 'dsh-registry', hostName: 'Synthetic stream order', bind: '127.0.0.1', port: 0, statePath: join(dir, 'host.sqlite'), allowInsecureLoopback: true }, adapter, workspaceSource, heartbeatMs: 10 });
   t.after(async () => { releaseCheck(); publish(); await host.close(); rmSync(dir, { recursive: true, force: true }); });
-  const device = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] }).pairingToken, 'Synthetic phone');
+  const device = host.state.consumePairing(host.state.createPairing({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] }).pairingToken, 'Synthetic phone', () => {});
   const response = await fetch(`${(await host.start()).baseUrl}/v1/sessions/s-alpha/events`, { headers: { authorization: `Bearer ${device.deviceToken}` } });
   const reader = response.body!.getReader(); await reader.read(); await watching;
   await started; // The timer captured the old frame, then its live source check blocked.
@@ -863,7 +892,7 @@ test('SSE reconnect replaces history and both local and external revocation clos
   assert.equal((await readers[0]!.read()).done, true);
   readers.push(newestReader);
   const external = new HostState(config.statePath);
-  assert.equal(external.revokeDevice(deviceId), true);
+  assert.equal(external.revokeDevice(deviceId, () => {}), true);
   external.close();
   assert.equal((await request('/capabilities', deviceToken)).status, 401);
   // Revocation must close within a bounded interval even from another SQLite connection.
@@ -871,7 +900,7 @@ test('SSE reconnect replaces history and both local and external revocation clos
   const local = await pair();
   const live = await request('/sessions/s-alpha/events', local.deviceToken);
   const liveReader = live.body!.getReader(); await liveReader.read();
-  host.state.revokeDevice(local.deviceId);
+  host.state.revokeDevice(local.deviceId, () => {});
   assert.equal((await liveReader.read()).done, true);
 });
 

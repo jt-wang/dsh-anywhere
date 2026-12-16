@@ -135,6 +135,7 @@ const EN = {
   dsh: {
     'client/subagent-controls-unverified': 'Subagent controls are unavailable for this DSH version. Update DSH Anywhere.',
     'session/fork-unavailable': 'This session has no completed turn',
+    'session/model-unavailable': 'This model isn\'t available on your computer. Choose another model.',
     'session/migration-required': 'Open the original session on the computer to complete migration before creating a branch.',
     // The folder picker's refusals (DSH's directoryPicker codes, and the companion's: host/src/folders.ts).
     'directory-picker/outside-home': 'The phone opens folders only in your home folder and your workspaces.',
@@ -327,6 +328,7 @@ const RU: Strings = {
   dsh: {
     'client/subagent-controls-unverified': 'Управление субагентами недоступно для этой версии DSH. Обновите DSH Anywhere.',
     'session/fork-unavailable': 'В этом чате ещё нет завершённого хода',
+    'session/model-unavailable': 'Эта модель недоступна на компьютере. Выберите другую.',
     'session/migration-required': 'Откройте исходный чат на компьютере, чтобы завершить миграцию, и только потом создавайте ответвление.',
     'directory-picker/outside-home': 'Телефон открывает папки только в домашней папке и в рабочих папках.',
     'directory-picker/not-found': 'Этой папки уже нет.', 'directory-picker/not-directory': 'Это не папка.',

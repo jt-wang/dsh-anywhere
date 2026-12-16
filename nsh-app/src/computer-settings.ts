@@ -23,7 +23,7 @@ const loadKind = (e: unknown): Extract<Load<never>, { kind: 'failed' | 'unsuppor
 }
 
 /** One store per link. Pages read it; a write replaces it with the computer's answer, never with what the phone sent. */
-export interface ComputerInfo { name: string; dshVersion: string; control?: boolean }
+export interface ComputerInfo { name: string; dshVersion: string; control?: boolean; companionVersion?: string; selfUpdate?: true }
 export function createComputerStore(client: () => Client, options: { info?: () => Promise<ComputerInfo> } = {}) {
   const config = signal<Load<DesktopConfiguration>>({ kind: 'loading' })
   const bundles = signal<Load<Bundle[]>>({ kind: 'loading' })
@@ -45,7 +45,10 @@ export function createComputerStore(client: () => Client, options: { info?: () =
   }
   const readBundles = async (at = generation) => {
     if (bundles().kind === 'failed') bundles.set({ kind: 'loading' })
-    try { const v = await listBundles(client()); if (at === generation) bundles.set({ kind: 'ready', value: v }) }
+    try {
+      const v = await listBundles(client())
+      if (at === generation) bundles.set(Array.isArray(v) ? { kind: 'ready', value: v } : { kind: 'failed' })
+    }
     catch (e) { if (at === generation) bundles.set(loadKind(e)) }
   }
   /** Whether this phone may change the computer: the companion says so (capabilities.control; a phone that may only

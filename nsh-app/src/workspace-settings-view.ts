@@ -1,5 +1,5 @@
 import { S } from './strings.ts'
-import type { ChatSummary, Workspaces } from './workspaces.ts'
+import type { ChatSummary, Workspace, Workspaces } from './workspaces.ts'
 
 /** Same values as rc.5 ui-workspace stores.ts; storage is phone-local, never an RPC. */
 export interface WorkspaceViewPrefs {
@@ -34,9 +34,9 @@ export function localSessionOrder(members: string[], chats: ChatSummary[], saved
   return [...pins, ...kept, ...rest.filter(id => !state.archived.has(id)), ...rest.filter(id => state.archived.has(id))]
 }
 
-export function workspaceAccounts(registry: Workspaces, chats: ChatSummary[], prefs: WorkspaceViewPrefs): Record<string, string[]> {
-  const claimed = new Set(registry.list().flatMap(w => w.sessionIds))
-  const accounts = [...registry.list().map(w => [w.workspaceId, w.sessionIds] as const), ['', chats.filter(c => !claimed.has(c.sessionId)).map(c => c.sessionId)] as const, [FLAT_ORDER, chats.map(c => c.sessionId)] as const]
+export function workspaceAccounts(registry: Workspaces, chats: ChatSummary[], prefs: WorkspaceViewPrefs, workspaces: Workspace[] = registry.list()): Record<string, string[]> {
+  const claimed = new Set(workspaces.flatMap(w => w.sessionIds))
+  const accounts = [...workspaces.map(w => [w.workspaceId, w.sessionIds] as const), ['', chats.filter(c => !claimed.has(c.sessionId)).map(c => c.sessionId)] as const, [FLAT_ORDER, chats.map(c => c.sessionId)] as const]
   return Object.fromEntries(accounts.map(([key, ids]) => [key, localSessionOrder(ids, chats, prefs.sessionOrderByAccount[key], prefs.orderBy === 'manual' ? registry : undefined)]))
 }
 
@@ -55,15 +55,15 @@ export type WorkspaceViewRow =
  * nearest registered ancestor, child groups before parent's own sessions, archived-only ancestor promotion.
  * Blank/subagent rows have already been excluded by the phone's session-list boundary.
  */
-export function workspaceViewRows(registry: Workspaces, chats: ChatSummary[], prefs: WorkspaceViewPrefs): WorkspaceViewRow[] {
-  const accounts = workspaceAccounts(registry, chats, prefs), byId = new Map(chats.map(c => [c.sessionId, c]))
+export function workspaceViewRows(registry: Workspaces, chats: ChatSummary[], prefs: WorkspaceViewPrefs, all: Workspace[] = registry.list()): WorkspaceViewRow[] {
+  const accounts = workspaceAccounts(registry, chats, prefs, all), byId = new Map(chats.map(c => [c.sessionId, c]))
   const ordered = (key: string) => {
     const rows = (accounts[key] ?? []).flatMap(id => { const c = byId.get(id); return c && visibleWorkspaceChat(registry, id, prefs.archivedFilter) ? [c] : [] })
     const pinned = (c: ChatSummary) => registry.pinned.includes(c.sessionId) && !registry.archived.has(c.sessionId)
     return [...rows.filter(pinned), ...rows.filter(c => !pinned(c))]
   }
   if (prefs.groupBy === 'flat') return ordered(FLAT_ORDER).map(chat => ({ kind: 'chat', id: chat.sessionId, chat, account: FLAT_ORDER, depth: 0 }))
-  const all = registry.list(), paths = all.map(w => w.path)
+  const paths = all.map(w => w.path)
   const parents = new Map(all.map(w => [w.workspaceId, prefs.groupBy === 'workspace-tree' ? all.find(p => p.path === workspaceParent(w.path, paths))?.workspaceId : undefined]))
   const groups = [...all.map(w => ({ id: w.workspaceId, title: w.title, workspaceId: w.workspaceId, chats: ordered(w.workspaceId) })), { id: '', title: S.otherChats, workspaceId: undefined, chats: ordered('') }]
     .filter(g => g.workspaceId !== undefined ? prefs.archivedFilter !== 'only' || g.chats.length > 0 : g.chats.length > 0)

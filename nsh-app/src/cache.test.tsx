@@ -1,8 +1,11 @@
-import { expect, open, test } from 'nsh/test'
+import { expect, open as openApp, test } from 'nsh/test'
 import { Storage } from 'nsh'
 import { OfflineCache } from './cache.ts'
 
 const ORIGIN = 'http://127.0.0.1:40001/dsh'
+const open = (path: string, options: NonNullable<Parameters<typeof openApp>[1]> & { network?: object }) => openApp(path, {
+  ...options, network: { 'GET http://127.0.0.1:40001/v1/capabilities': { body: { capabilities: { control: true } } }, ...options.network },
+})
 const paired = { paired: true, origin: ORIGIN, token: 'synthetic-device-token', cacheId: 'synthetic-pair-a' }
 const handlers = { 'link.state': paired, 'network.state': { online: true }, 'app.state': { active: true }, 'link.path': {}, 'link.diagnose': {}, 'link.forget': null }
 const ok = (value: unknown) => ({ body: { result: { ok: true, value } } })

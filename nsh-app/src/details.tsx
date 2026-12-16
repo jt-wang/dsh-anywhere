@@ -6,7 +6,8 @@ import { presetLabel } from './controls.ts'
 import { detailsOf, tokens, type Details } from './details.ts'
 import { followJobs } from './jobs.tsx'
 import { duration, isLive, sections, type Job } from './jobs.ts'
-import { catalogOf, findModel, type Catalog } from './models.ts'
+import { findModel, type Catalog } from './models.ts'
+import { fetchModelCatalog } from './picker.tsx'
 import { appActive, dsh, pollForeground } from './state.ts'
 import { readable, S } from './strings.ts'
 import { ConnectionBar } from './status.tsx'
@@ -22,7 +23,7 @@ export function DetailsPage(props: { sessionId: string }) {
     try { details.set(detailsOf(await dsh().rpc('session/projections', { request: { sessionId: props.sessionId } }))); error.set('') } catch (e) { error.set(readable(e)) }
   }
   // Without the catalog the model reads as DSH's id.
-  dsh().rpc('session/modelCatalog', {}).then((v) => catalog.set(catalogOf(v)), () => {})
+  fetchModelCatalog().then((v) => catalog.set(v), () => {})
   pollForeground(load)
   return <DetailsView details={details} catalog={catalog} jobs={jobs} error={error} retry={() => { error.set(''); load() }} />
 }

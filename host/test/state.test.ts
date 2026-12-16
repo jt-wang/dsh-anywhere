@@ -11,6 +11,7 @@ import { once } from 'node:events';
 import { legacyModule } from './fixtures/legacy-module.ts';
 
 const grants = { readWorkspaceIds: ['alpha'], executeWorkspaceIds: ['alpha'] };
+const allowed = () => undefined;
 
 test('0.7.0 accepted creates seed bounded blank exceptions exactly once on upgrade', async t => {
   const { HostState: OldState } = await legacyModule('state', t);
@@ -24,14 +25,14 @@ test('0.7.0 accepted creates seed bounded blank exceptions exactly once on upgra
   record('rejected', 'rejected'); old.close();
   let updated = new HostState(path, { now: () => now });
   t.after(() => { updated.close(); rmSync(dir, { recursive: true, force: true }); });
-  assert.equal(updated.mobileSessionVisible('legacy-256', true), true);
-  assert.equal(updated.mobileSessionVisible('legacy-1', true), true);
-  for (const id of ['legacy-0', 'expired', 'rejected']) assert.equal(updated.mobileSessionVisible(id, true), false);
-  updated.mobileSessionVisible('legacy-256', false); updated.close();
+  assert.equal(updated.mobileSessionVisible('legacy-256', true, allowed), true);
+  assert.equal(updated.mobileSessionVisible('legacy-1', true, allowed), true);
+  for (const id of ['legacy-0', 'expired', 'rejected']) assert.equal(updated.mobileSessionVisible(id, true, allowed), false);
+  updated.mobileSessionVisible('legacy-256', false, allowed); updated.close();
   updated = new HostState(path, { now: () => now });
-  assert.equal(updated.mobileSessionVisible('legacy-256', true), false, 'reopen must not resurrect engaged exceptions');
+  assert.equal(updated.mobileSessionVisible('legacy-256', true, allowed), false, 'reopen must not resurrect engaged exceptions');
   now += 7 * 24 * 60 * 60_000;
-  assert.equal(updated.mobileSessionVisible('legacy-1', true), false);
+  assert.equal(updated.mobileSessionVisible('legacy-1', true, allowed), false);
 });
 
 test('direct device credentials expire after a year while 0.7.0-paired devices stay valid until revoked', async t => {
@@ -42,26 +43,26 @@ test('direct device credentials expire after a year while 0.7.0-paired devices s
   const legacy = old.consumePairing(old.createPairing(grants).pairingToken, 'Legacy phone'); old.close();
   const state = new HostState(path, { now: () => now });
   t.after(() => { state.close(); rmSync(dir, { recursive: true, force: true }); });
-  const fresh = state.consumePairing(state.createPairing(grants).pairingToken, 'New phone');
+  const fresh = state.consumePairing(state.createPairing(grants).pairingToken, 'New phone', () => {});
   now += 365 * 24 * 60 * 60_000 - 1;
   assert.equal(state.authenticate(fresh.deviceToken)?.deviceId, fresh.deviceId);
   now += 1;
   assert.equal(state.authenticate(fresh.deviceToken), undefined); assert.equal(state.getDevice(fresh.deviceId), undefined);
   now += 365 * 24 * 60 * 60_000;
   assert.equal(state.authenticate(legacy.deviceToken)?.deviceId, legacy.deviceId, 'upgrade must not lock out existing devices');
-  state.revokeDevice(legacy.deviceId); assert.equal(state.authenticate(legacy.deviceToken), undefined);
+  state.revokeDevice(legacy.deviceId, () => {}); assert.equal(state.authenticate(legacy.deviceToken), undefined);
 });
 
 test('mobile-created blank exceptions expire, retire on engagement, and remain bounded', t => {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-anywhere-created-'))); let now = 1000;
   const state = new HostState(join(dir, 'host.sqlite'), { now: () => now });
   t.after(() => { state.close(); rmSync(dir, { recursive: true, force: true }); });
-  state.rememberMobileSession('engaged'); assert.equal(state.mobileSessionVisible('engaged', true), true);
-  assert.equal(state.mobileSessionVisible('engaged', false), true); assert.equal(state.mobileSessionVisible('engaged', true), false);
-  state.rememberMobileSession('expired'); now += 7 * 24 * 60 * 60_000;
-  assert.equal(state.mobileSessionVisible('expired', true), false); assert.equal(state.mobileSessionVisible('old-host', undefined), true);
-  for (let i = 0; i < 257; i++) state.rememberMobileSession('bounded-' + i);
-  assert.equal(state.mobileSessionVisible('bounded-0', true), false); assert.equal(state.mobileSessionVisible('bounded-256', true), true);
+  state.rememberMobileSession('engaged', allowed); assert.equal(state.mobileSessionVisible('engaged', true, allowed), true);
+  assert.equal(state.mobileSessionVisible('engaged', false, allowed), true); assert.equal(state.mobileSessionVisible('engaged', true, allowed), false);
+  state.rememberMobileSession('expired', allowed); now += 7 * 24 * 60 * 60_000;
+  assert.equal(state.mobileSessionVisible('expired', true, allowed), false); assert.equal(state.mobileSessionVisible('old-host', undefined, allowed), true);
+  for (let i = 0; i < 257; i++) state.rememberMobileSession('bounded-' + i, allowed);
+  assert.equal(state.mobileSessionVisible('bounded-0', true, allowed), false); assert.equal(state.mobileSessionVisible('bounded-256', true, allowed), true);
 });
 
 test('OS-released runtime lock excludes another process; crash restart safely recovers without blocking admin access', async t => {
@@ -87,7 +88,7 @@ test('wildcard grants persist all future scope, permit explicit execute under al
   const state = new HostState(join(dir, 'host.sqlite'));
   t.after(() => { state.close(); rmSync(dir, { recursive: true, force: true }); });
   const all = { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] };
-  const device = state.consumePairing(state.createPairing(all).pairingToken, 'Synthetic phone');
+  const device = state.consumePairing(state.createPairing(all).pairingToken, 'Synthetic phone', () => {});
   assert.deepEqual(state.authenticate(device.deviceToken)?.grants, all);
   assert.deepEqual(validateGrants({ readWorkspaceIds: ['*'], executeWorkspaceIds: ['alpha'] }), { readWorkspaceIds: ['*'], executeWorkspaceIds: ['alpha'] });
   assert.throws(() => validateGrants({ readWorkspaceIds: ['alpha'], executeWorkspaceIds: ['*'] }), { code: 'invalid_request' });
@@ -102,26 +103,26 @@ test('expiry and revocation deny credentials and execute grants must be a subset
   t.after(() => { state.close(); rmSync(dir, { recursive: true, force: true }); });
   const expired = state.createPairing(grants, 10);
   now = 1010;
-  assert.throws(() => state.consumePairing(expired.pairingToken, 'Phone'), { code: 'unauthorized' });
-  assert.throws(() => state.consumePairing('x'.repeat(43), 'Phone'), { code: 'unauthorized' });
+  assert.throws(() => state.consumePairing(expired.pairingToken, 'Phone', () => {}), { code: 'unauthorized' });
+  assert.throws(() => state.consumePairing('x'.repeat(43), 'Phone', () => {}), { code: 'unauthorized' });
   assert.throws(() => state.createPairing({ readWorkspaceIds: [], executeWorkspaceIds: ['alpha'] }), { code: 'invalid_request' });
   const offer = state.createPairing(grants);
-  const paired = state.consumePairing(offer.pairingToken, 'Phone');
-  assert.equal(state.revokeDevice(paired.deviceId), true);
+  const paired = state.consumePairing(offer.pairingToken, 'Phone', () => {});
+  assert.equal(state.revokeDevice(paired.deviceId, () => {}), true);
   assert.equal(state.authenticate(paired.deviceToken), undefined);
   assert.equal(state.listDevices()[0]?.revokedAt, 1010);
-  assert.equal(state.revokeDevice(paired.deviceId), false);
+  assert.equal(state.revokeDevice(paired.deviceId, () => {}), false);
 });
 
 test('operator grant replacement is atomic, keeps credentials/receipts intact and refuses revoked or unknown devices', t => {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-anywhere-grant-')));
   const path = join(dir, 'host.sqlite'), state = new HostState(path), admin = new HostState(path);
   t.after(() => { admin.close(); state.close(); rmSync(dir, { recursive: true, force: true }); });
-  const paired = state.consumePairing(state.createPairing(grants).pairingToken, 'Synthetic phone');
+  const paired = state.consumePairing(state.createPairing(grants).pairingToken, 'Synthetic phone', () => {});
   const before = state.authenticate(paired.deviceToken)!;
   const requestId = randomUUID();
   state.admitCommand(paired.deviceId, requestId, 'prompt', hashSecret('synthetic'), 'alpha');
-  state.finishCommand(paired.deviceId, requestId, 'accepted');
+  state.finishCommand(paired.deviceId, requestId, 'accepted', {}, allowed);
   const receipt = state.getCommand(paired.deviceId, requestId);
   admin.replaceDeviceGrants(paired.deviceId, { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] });
   assert.deepEqual(state.authenticate(paired.deviceToken), { ...before, grants: { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] } });
@@ -129,7 +130,7 @@ test('operator grant replacement is atomic, keeps credentials/receipts intact an
   assert.deepEqual(state.getDevice(paired.deviceId)?.grants, { readWorkspaceIds: ['*'], executeWorkspaceIds: ['*'] });
   admin.replaceDeviceGrants(paired.deviceId, { readWorkspaceIds: ['alpha'], executeWorkspaceIds: [] });
   assert.deepEqual(state.getCommand(paired.deviceId, requestId), receipt);
-  state.revokeDevice(paired.deviceId);
+  state.revokeDevice(paired.deviceId, () => {});
   assert.throws(() => admin.replaceDeviceGrants(paired.deviceId, grants), { code: 'not_found' });
   assert.throws(() => admin.replaceDeviceGrants(randomUUID(), grants), { code: 'not_found' });
 });
@@ -140,7 +141,7 @@ test('only server-start recovers unfinished receipts; independent admin opens ne
   const state = new HostState(path);
   const admin = new HostState(path);
   t.after(() => { admin.close(); state.close(); rmSync(dir, { recursive: true, force: true }); });
-  const device = state.consumePairing(state.createPairing(grants).pairingToken, 'Phone');
+  const device = state.consumePairing(state.createPairing(grants).pairingToken, 'Phone', () => {});
   state.claimRuntime();
   assert.throws(() => admin.claimRuntime(), { code: 'conflict' });
   const requestId = randomUUID();
@@ -162,10 +163,13 @@ test('a pairing offer issues an individual credential once and cannot be reused'
   t.after(() => { state.close(); rmSync(dir, { recursive: true, force: true }); });
   const offer = state.createPairing(grants);
   assert.equal(Buffer.from(offer.pairingToken, 'base64url').length, 32);
-  const paired = state.consumePairing(offer.pairingToken, 'Phone');
+  const denied = () => { throw Error('request ended'); };
+  assert.throws(() => state.consumePairing(offer.pairingToken, 'Phone', denied), /request ended/);
+  const paired = state.consumePairing(offer.pairingToken, 'Phone', allowed);
   assert.notEqual(paired.deviceToken, offer.pairingToken);
   assert.equal(Buffer.from(paired.deviceToken, 'base64url').length, 32);
+  assert.throws(() => state.revokeDevice(paired.deviceId, denied), /request ended/);
   assert.deepEqual(state.authenticate(paired.deviceToken)?.grants, grants);
-  assert.throws(() => state.consumePairing(offer.pairingToken, 'Other'), { code: 'unauthorized' });
+  assert.throws(() => state.consumePairing(offer.pairingToken, 'Other', () => {}), { code: 'unauthorized' });
   assert.equal(state.authenticate(offer.pairingToken), undefined);
 });

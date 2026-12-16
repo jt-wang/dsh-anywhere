@@ -112,6 +112,7 @@ export const ZH_HANT: Strings = {
   dsh: {
     'client/subagent-controls-unverified': '此 DSH 版本暫不支援手機傳送子代理訊息或停止子代理。請更新 DSH Anywhere。',
     'session/fork-unavailable': '目前的對話沒有已完成的輪次',
+    'session/model-unavailable': '電腦上沒有這個模型，請換一個。',
     'session/migration-required': '請先在電腦上開啟原對話完成遷移，再建立分支',
     'directory-picker/outside-home': '手機只能開啟主目錄和工作區中的資料夾。',
     'directory-picker/not-found': '此資料夾已不存在。', 'directory-picker/not-directory': '這不是資料夾。',

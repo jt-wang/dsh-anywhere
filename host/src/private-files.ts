@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { HostError } from './errors.ts';
+import type { Check } from './types.ts';
 
 /** Reject redirected ancestors, network paths/ADS and Git before writing secrets. */
 export async function privatePath(path: string): Promise<string> {
@@ -45,7 +47,7 @@ if ($env:DSHA_ACL_CREATE -eq '1') {
 $walk=$p; while ($walk) { if ((Get-Item -LiteralPath $walk -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected path' }; $walk=Split-Path -Path $walk -Parent }; 
 $a=Get-Acl -LiteralPath $p; $rules=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]));
 if ($a.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $sid.Value -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -cne $sid.Value -or $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl') { throw 'Unsafe ACL' }`;
-  try { execFileSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { env: { ...process.env, DSHA_PRIVATE_PATH: path, DSHA_ACL_CREATE: create ? '1' : '0', DSHA_ACL_DIRECTORY: directory ? '1' : '0' }, stdio: 'ignore', windowsHide: true, timeout: 15000 }); }
+  try { execFileSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { env: { ...process.env, DSHA_PRIVATE_PATH: path, DSHA_ACL_CREATE: create ? '1' : '0', DSHA_ACL_DIRECTORY: directory ? '1' : '0' }, stdio: 'ignore', windowsHide: true, timeout: 45000 }); }
   catch { throw new HostError('unsafe_private_path'); }
 }
 export async function assertPrivate(path: string): Promise<void> {
@@ -53,14 +55,24 @@ export async function assertPrivate(path: string): Promise<void> {
   if (process.platform === 'win32') windowsAcl(full, false, info.isDirectory());
   else if ((info.mode & 0o077) !== 0 || (process.getuid && info.uid !== process.getuid())) throw new HostError('unsafe_private_path');
 }
-export async function privateDirectory(path: string): Promise<void> {
+export async function privateDirectory(path: string, authority: { create: Check; harden: Check } | 'local-setup'): Promise<void> {
   const full = await privatePath(path);
   let exists = true;
   try { if (!(await lstat(full)).isDirectory()) throw new HostError('unsafe_private_path'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; exists = false; }
   if (!exists) {
-    await mkdir(full, { recursive: true, mode: 0o700 });
-    if (process.platform === 'win32') windowsAcl(full, true, true); else await chmod(full, 0o700);
+    if (authority !== 'local-setup') authority.create();
+    if (process.platform === 'win32') {
+      mkdirSync(full, { recursive: true, mode: 0o700 });
+      // Finish securing the newly created directory even if its requester is now gone.
+      if (authority !== 'local-setup') authority.harden();
+      windowsAcl(full, true, true);
+    } else {
+      await mkdir(full, { recursive: true, mode: 0o700 });
+      // Finish securing the newly created directory even if its requester is now gone.
+      if (authority !== 'local-setup') authority.harden();
+      await chmod(full, 0o700);
+    }
   }
   await assertPrivate(full);
 }

@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="channel_updates">Actualizaciones de la app</string>
+    <string name="update_available">DSH Anywhere %1$s está disponible</string>
+    <string name="update_available_internal">Ya está disponible la versión de prueba interna %1$s de DSH Anywhere</string>
+    <string name="update_open_body">Toca para ver la actualización.</string>
+    <string name="update_ready">DSH Anywhere %1$s se ha descargado</string>
+    <string name="update_ready_internal">Se ha descargado la versión de prueba interna %1$s de DSH Anywhere</string>
+    <string name="update_install_body">Toca para instalar.</string>
     <string name="done">Listo</string>
-    <string name="app_label">DSH</string>
+    <string name="app_label">DSH Anywhere</string>
     <string name="channel_answers">Respuestas listas</string>
     <string name="channel_decisions">El agente necesita una decisión</string>
     <string name="channel_watching">Seguir vigilando en segundo plano</string>

@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="channel_updates">Обновления приложения</string>
+    <string name="update_available">Доступна DSH Anywhere %1$s</string>
+    <string name="update_available_internal">Доступна внутренняя тестовая сборка DSH Anywhere %1$s</string>
+    <string name="update_open_body">Нажмите, чтобы посмотреть обновление.</string>
+    <string name="update_ready">DSH Anywhere %1$s загружена</string>
+    <string name="update_ready_internal">Внутренняя тестовая сборка DSH Anywhere %1$s загружена</string>
+    <string name="update_install_body">Нажмите, чтобы установить.</string>
     <string name="done">Готово</string>
-    <string name="app_label">DSH</string>
+    <string name="app_label">DSH Anywhere</string>
     <string name="channel_answers">Готовые ответы</string>
     <string name="channel_decisions">Агент ждёт решения</string>
     <string name="channel_watching">Слежение за работой</string>

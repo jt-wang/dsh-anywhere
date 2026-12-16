@@ -3,6 +3,7 @@
 import { expect, open, test, type App } from 'nsh/test'
 import { computerDsh, ORIGIN, SELF, VOICE } from './fixtures/computer-dsh.ts'
 import type { ComputerPageId } from './computer-settings.tsx'
+import { REQUIRED_COMPANION } from './required-companion.ts'
 
 async function computerSettings(options: Parameters<typeof computerDsh>[0] = {}, platform: 'ios' | 'android' = 'ios') {
   const dsh = computerDsh(options)
@@ -107,7 +108,7 @@ test('DSH Anywhere has no switch among the plugins; the danger zone turns it off
   await app.waitFor('id:plugin-dsh-experimental-voice-input-bundle')
   expect(app.shows('id:plugin-dsh-anywhere')).toBe(false)
   expect(app.shows('id:plugin-dsh-anywhere-switch')).toBe(false)
-  expect(app.texts().filter(t => t.includes('DSH Anywhere'))).toEqual([])
+  expect(app.texts()).not.toContain('DSH Anywhere')
   await app.back()
   await app.waitFor('id:danger-off')
   // One-line rows under no title; the consequence is a footer, and in full in the sheet.
@@ -130,23 +131,49 @@ test('DSH Anywhere has no switch among the plugins; the danger zone turns it off
   expect(app.texts()).toContain('DSH Anywhere is turning off on your computer. This phone disconnects now.')
 })
 
-test('the DSH Anywhere group offers the newer version DSH lists, outside the danger zone, and updates after one confirmation', async () => {
-  const { app, dsh } = await computerSettings()
-  await app.waitFor('id:computer-self-update')
-  expect(app.texts()).toContain('New version 0.8.8')
-  expect(app.texts()).toContain('Phones disconnect for a moment and reconnect on their own once it is installed.')
-  expect(app.shows('id:danger-update')).toBe(false)
-  expect(app.shows('id:danger-off')).toBe(true)
-  await app.press('id:computer-self-update')
-  await app.waitFor('id:action-sheet-message')
-  expect(app.texts()).toContain('Update and reconnect')
-  await app.press('id:action-no'); await app.wait(300)
-  expect(writes(dsh)).toEqual([])
-  await app.press('id:computer-self-update')
-  await app.waitFor('id:action-yes')
-  await app.press('id:action-yes')
-  await app.waitFor('id:self-note')
-  expect(writes(dsh)).toEqual([{ method: 'pluginManager/updateBundle', args: { name: SELF, version: '0.8.8', options: { registry: { url: 'https://registry.npmjs.org/' } } } }])
+const updateFixture = (update: string, params = {}) => open('./fixtures/presented/App.tsx', { locale: 'en-US', host: { params: { surface: 'settings', update, record: true, ...params }, handlers: { 'fixture.request': null } } })
+const updateWrites = (app: App) => app.host.calls().filter(c => c.name === 'fixture.request').map(c => c.data as { method: string; args: Record<string, unknown> }).filter(c => !['api/session/list','api/settings/describe','api/pluginManager/listBundles','api/permissionPresets/catalog','api/pluginManager/listVersions','api/pluginManager/registries','companion/self/status','companion/presented/stat','companion/presented/read'].includes(c.method))
+function onePinnedWrite(app: App) {
+  const writes = updateWrites(app), requestId = writes[0]?.args.requestId
+  expect(typeof requestId === 'string' && requestId.length > 0).toBe(true)
+  expect(writes).toEqual([{ method: 'companion/self/update', args: { version: '0.8.17', integrity: 'sha512-' + 'A'.repeat(86) + '==', requestId } }])
+}
+const relayWrite = (version: string) => [{ method: 'api/pluginManager/updateBundle', args: { name: '@jt-wang/dsh-anywhere', version, options: { registry: 'https://registry.npmjs.org/' } } }]
+
+test('a companion without self/update gets the command for the computer and nothing is sent', async () => {
+  // It cannot prove where DSH would install from: a registry for @jt-wang in npm or pnpm configuration is invisible to the phone.
+  const app = await updateFixture('legacy')
+  await app.waitFor('text:Copy command'); await app.waitFor('text:dsh plugin --profile desktop add @jt-wang/dsh-anywhere@0.8.17')
+  expect(app.shows('id:computer-self-update')).toBe(false); expect(updateWrites(app)).toEqual([])
+})
+
+test('the default is a reminder; opting in persists locally and updates once without a sheet', async () => {
+  const app = await updateFixture('settingsRow'); await app.waitFor('id:settings-update-dot'); await app.press('id:settings-computer')
+  await app.waitFor('text:0.8.16 → 0.8.17'); expect(updateWrites(app)).toEqual([])
+  await app.press('id:computer-auto-update'); await app.waitFor('text:DSH Anywhere on your computer was updated to 0.8.17')
+  expect(app.shows('id:action-yes')).toBe(false); expect(JSON.parse(app.storage().prefs).autoUpdate).toBe(true); onePinnedWrite(app)
+})
+test('automatic update waits for a running subagent and reloads an old file card when it finishes', async () => {
+  const app = await updateFixture('running'); await app.waitFor('id:presented-0 >> role:button[Update]'); await app.waitUntil(() => app.host.calls().some(c => (c.data as any)?.method === 'api/session/list'))
+  expect(updateWrites(app)).toEqual([]); await app.press('id:fixture-stop'); await app.waitFor('id:presented-image'); await app.waitFor('id:companion-update-toast'); onePinnedWrite(app)
+})
+for (const update of ['readOnly','command','noIntegrity']) test(`automatic update remains a command for ${update}`, async () => {
+  const app = await updateFixture(update, { auto: true, noIntegrity: update === 'noIntegrity' }); await app.waitFor('text:Copy command')
+  await app.waitUntil(() => JSON.parse(app.storage().prefs || '{}').autoUpdate === true)
+  expect(app.shows('id:computer-self-update')).toBe(false); expect(updateWrites(app)).toEqual([])
+})
+test('a newer npm release is never automatic; after confirmation it goes only to the fixed registry and bundle', async () => {
+  const app = await updateFixture('npm'); await app.waitFor('text:New version 0.8.18'); expect(updateWrites(app)).toEqual([])
+  await app.press('id:computer-self-update'); await app.waitFor('id:action-yes'); expect(updateWrites(app)).toEqual([])
+  await app.press('id:action-yes'); await app.waitFor('text:0.8.18'); expect(updateWrites(app)).toEqual(relayWrite('0.8.18'))
+})
+for (const update of ['restart','failed']) test(`automatic ${update} stays a reminder when auto is toggled again`, async () => {
+  const app = await updateFixture(update)
+  if (update === 'restart') {
+    await app.waitFor('id:action-close'); expect(app.texts()).toContain('The new version is installed. It loads when DeepSeek Harness restarts. Restarting stops running tasks. On the computer, quit DeepSeek Harness and open it again.')
+    await app.press('id:action-close'); await app.wait(300)
+  } else await app.waitFor('text:Download failed. Check the computer’s internet connection and try again.')
+  await app.press('id:computer-auto-update'); await app.press('id:computer-auto-update'); await app.wait(150); onePinnedWrite(app)
 })
 
 // Companions up to 0.8.6 crash DSH Desktop's host when a phone updates, turns off or removes them through the relay
@@ -154,8 +181,8 @@ test('the DSH Anywhere group offers the newer version DSH lists, outside the dan
 test('a computer on DSH Anywhere 0.8.6 offers no update, turn-off or uninstall on the phone, only DSH Desktop\'s Plugins page', async () => {
   const { app, dsh } = await computerSettings({ selfVersion: '0.8.6' })
   await app.waitFor('id:computer-self-update-on-computer')
-  expect(app.texts()).toContain('New version 0.8.8')
-  expect(app.texts()).toContain('Install it on the computer: Update on DSH Desktop’s Plugins page.')
+  expect(app.texts()).toContain(`dsh plugin --profile desktop add @jt-wang/dsh-anywhere@${REQUIRED_COMPANION.version}`)
+  expect(app.texts()).toContain('Copy command')
   expect(app.shows('id:computer-self-update')).toBe(false)
   expect(app.shows('id:danger-zone')).toBe(false)
   expect(app.shows('id:danger-off')).toBe(false)
@@ -178,18 +205,16 @@ test('Shell shows seconds and kilobytes and writes DSH\'s milliseconds and bytes
   expect(writes(dsh)[0]!.args).toEqual({ ns: 'bash-sandbox', ops: [{ op: 'set', path: ['timeoutMs'], value: 90000 }], expectedRevision: 1 })
 })
 
-test('a plugin\'s update and uninstall each ask twice: which, then DSH Desktop\'s confirmation', async () => {
+test('a row update asks for DSH Desktop\'s confirmation and the menu offers only uninstall', async () => {
   const { app, dsh } = await computerSettings()
   await app.press('id:computer-plugins')
-  await app.press('id:plugin-dsh-experimental-voice-input-bundle-more')
-  await app.waitFor('text:Update to 0.2.3')
-  expect(app.texts()).toContain('Uninstall')
-  await app.press('text:Update to 0.2.3')
+  await app.press('id:plugin-dsh-experimental-voice-input-bundle-update')
   await app.waitFor('id:action-sheet-message')
   expect(app.texts()).toContain('The update replaces 0.2.2 with 0.2.3; the plugin may stop briefly. If the installation fails, 0.2.2 is kept or installed again.')
   await app.press('id:action-no'); await app.wait(300)
   expect(writes(dsh)).toEqual([])
   await app.press('id:plugin-dsh-experimental-voice-input-bundle-more')
+  expect(app.shows('id:action-update')).toBe(false)
   await app.press('text:Uninstall')
   await app.waitFor('text:Uninstall Voice input?')
   await app.press('id:action-yes')

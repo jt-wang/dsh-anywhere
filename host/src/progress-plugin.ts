@@ -8,12 +8,13 @@ import type { Progress, ProgressSettings, ProgressView } from './progress.ts';
 import { dshProgressSources, progressDirectory } from './progress-dsh.ts';
 import type { DshLlmStream } from './progress-dsh.ts';
 import type { DshWorkspaceRegistry } from './workspace-source.ts';
+import type { Check } from './types.ts';
 
 /** What the `progress` service offers a reader: the jobs by project, and the judging setting. */
 export interface ProgressService {
   list(signal: AbortSignal): Promise<ProgressView>;
   settings(): ProgressSettings;
-  configure(change: Partial<ProgressSettings>): Promise<ProgressSettings>;
+  configure(change: Partial<ProgressSettings>, check: Check): Promise<ProgressSettings>;
 }
 
 /** The plugin's row: `dir` is where jobs are kept when DSH does not say where its home is. */
@@ -40,7 +41,7 @@ export async function apply(ctx: ProgressContext, config: ProgressPluginConfig |
     llm: () => ctx.get?.('llm') as DshLlmStream | undefined,
   }), log: message => ctx.logger?.warn(message) });
   const off = ctx.on('session/event', (session: { id?: string }, event: unknown) => { if (typeof session?.id === 'string') progress.event(session.id, event); }, { global: true });
-  ctx.provide('progress', { list: signal => progress.list(signal), settings: () => progress.settings(), configure: change => progress.configure(change) });
+  ctx.provide('progress', { list: signal => progress.list(signal), settings: () => progress.settings(), configure: (change, check) => progress.configure(change, check) });
   return async () => { off(); await progress.close(); };
 }
 

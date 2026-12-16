@@ -7,7 +7,7 @@ import { HostError } from './errors.ts';
 import { privateRead } from './private-files.ts';
 import { TAILCAT_CLIENT } from './state.ts';
 import type { HostState, TailcatPairingRequest } from './state.ts';
-import type { TailcatConfiguration } from './types.ts';
+import type { Check, TailcatConfiguration } from './types.ts';
 
 /** Helper IPC v3, docs/TAILCAT.md. stdout is private typed IPC; nothing from it is logged. */
 export const TAILCAT_IPC_VERSION = 3;
@@ -83,6 +83,7 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
   const routes = { ...(options.tailcat.lan === false ? { noLan: true } : {}), ...(options.tailcat.tailcatOnly ? { tailcatOnly: true } : {}) };
   let answered = false; // the open emoji question got the computer's answer
   let child: ChildProcess | undefined, buffer = '', closed = false, started = false, ready = false, address = '', restarts = 0, failures = 0;
+  const machine: Check = () => { if (closed) throw new HostError('unavailable'); };
   let phase: TailcatPhase = 'starting', retryAt: number | undefined, startFailed = false;
   let poll: ReturnType<typeof setInterval> | undefined, sweeper: ReturnType<typeof setInterval> | undefined, restartTimer: ReturnType<typeof setTimeout> | undefined;
   // Helper-side allowlist as last persisted; the database is authoritative for what it should be.
@@ -124,7 +125,7 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
       try {
         const allowed = event.allowedClients as string[];
         // Commit before acknowledging: the helper treats ack as durable.
-        state.persistTailcat(event.state as string | null, allowed, activePairing());
+        state.persistTailcat(event.state as string | null, allowed, activePairing(), machine);
         helperAllowed = [...allowed].sort(); allowedInFlight = undefined; ok = true;
       } catch { ok = false; }
       write({ command: 'ack', id: event.id, ok });
@@ -139,14 +140,14 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
       try {
         if (typeof event.window === 'string') {
           const pairing = windows.get(event.window);
-          state.recordTailcatPaired(event.client, pairing);
+          state.recordTailcatPaired(event.client, pairing, true, machine);
           if (pairing) unfinished.delete(pairing.pairingHash);
         } else if ([...unfinished].some(hash => hash !== shown?.pairingHash)) {
           // The earlier way (never for a revoked key), here unclear: the key is dropped and the phone pairs again.
-          state.recordTailcatPaired(event.client, undefined, false);
+          state.recordTailcatPaired(event.client, undefined, false, machine);
           child?.kill();
         } else {
-          state.recordTailcatPaired(event.client, activePairing(), false);
+          state.recordTailcatPaired(event.client, activePairing(), false, machine);
           if (shown) unfinished.delete(shown.pairingHash);
         }
       } catch { /* invalid key: sweep removes it */ }
@@ -204,7 +205,7 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
       if (active) { state.failTailcatPairing(active.id); active = undefined; }
       if (!closed) scheduleRestart(startFailed && neverPaired);
     });
-    const snapshot = state.tailcatSnapshot(), allowed = state.tailcatAllowedClients();
+    const snapshot = state.tailcatSnapshot(), allowed = state.tailcatAllowedClients(machine);
     helperAllowed = [...allowed];
     write({ version: TAILCAT_IPC_VERSION, localPort: targetPort, state: snapshot.state, allowedClients: allowed, name, ...(relays.length ? { relays } : {}), ...routes });
   }
@@ -240,7 +241,7 @@ export function createTailcatConnector(options: TailcatConnectorOptions): Tailca
   function sweep() {
     if (closed) return;
     let desired: string[];
-    try { desired = state.tailcatAllowedClients(); } catch { return; }
+    try { desired = state.tailcatAllowedClients(machine); } catch { return; }
     if (ready) state.updateTailcatStatus(address, true, 'ready');
     const serialized = JSON.stringify(desired);
     if (!ready || allowedInFlight === serialized || serialized === JSON.stringify(helperAllowed)) return;

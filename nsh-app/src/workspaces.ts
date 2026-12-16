@@ -3,8 +3,24 @@
 /** `updatedAt`: the registry's last change of it, in ms (0 when DSH gave none). */
 export interface Workspace { workspaceId: string; path: string; title: string; sessionIds: string[]; updatedAt?: number }
 import { S } from './strings.ts'
+import type { Dsh } from './dsh.ts'
+import { workspaceDisplayName } from '../../host/src/workspace-presentation.ts'
+import { selectionOf, type Selection } from './models.ts'
 
-export interface ChatSummary { sessionId: string; title: string; updatedAt: number; running: boolean; cwd?: string; preview?: string; /** The workspace it was just started in: a chat from the list is under its workspace already. */ project?: string }
+export interface ChatSummary { sessionId: string; title: string; updatedAt: number; running: boolean; waitingForAnswer?: boolean; cwd?: string; preview?: string; agentPreset?: string; model?: Selection; /** The workspace it was just started in: a chat from the list is under its workspace already. */ project?: string }
+
+/** A grant-filtered list, in the same shape the owner’s list and workspace baseline install. */
+export async function scopedCatalog(api: Dsh) {
+  type Session = { id: string; title: string; workspaceId: string; updatedAt: number; running: boolean; waitingForAnswer: boolean }
+  const workspaces = await api.getV1<{ items: { id: string; name: string }[] }>('workspaces')
+  const rows: Session[] = []; let cursor: string | null | undefined
+  do {
+    const page = await api.getV1<{ items: Session[]; nextCursor?: string | null }>('sessions?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''))
+    rows.push(...page.items); cursor = page.nextCursor
+  } while (cursor)
+  return { chats: rows.map(({ id: sessionId, title, updatedAt, running, waitingForAnswer }) => ({ sessionId, title, updatedAt, running, waitingForAnswer })),
+    items: workspaces.items.map(({ id, name }) => ({ workspaceId: id, title: name, path: '', sessionIds: rows.filter(r => r.workspaceId === id).map(r => r.id) })) }
+}
 
 /** The last answer's preview in DSH's turn outline projection, whose wire value is the bare array
  * [{turn, seq, prompt, response}] (dsh-session-turn-outline projection.js, `view: state => state.turns`), a response
@@ -20,7 +36,7 @@ const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typ
 function workspaceOf(v: unknown): Workspace | undefined {
   const o = obj(v)
   return o && typeof o.workspaceId === 'string' && typeof o.path === 'string'
-    ? { workspaceId: o.workspaceId, path: o.path, title: o.title === 'default-workspace' && /[\\/]deepseek-harness[\\/]default-workspace[\\/]?$/.test(o.path) ? S.defaultWorkspace : typeof o.title === 'string' && o.title ? o.title : o.path.split('/').filter(Boolean).at(-1) ?? o.path, sessionIds: ids(o.sessionIds), updatedAt: typeof o.updatedAt === 'string' ? Date.parse(o.updatedAt) || 0 : 0 }
+    ? { workspaceId: o.workspaceId, path: o.path, title: workspaceDisplayName(typeof o.title === 'string' ? o.title : '', o.path, S.defaultWorkspace) || o.path.split('/').filter(Boolean).at(-1) || o.path, sessionIds: ids(o.sessionIds), updatedAt: typeof o.updatedAt === 'string' ? Date.parse(o.updatedAt) || 0 : 0 }
     : undefined
 }
 
@@ -95,6 +111,10 @@ export function searchChats(chats: ChatSummary[], query: string, hits: { session
 export function summaries(value: unknown): ChatSummary[] {
   const items = Array.isArray((value as { items?: unknown })?.items) ? (value as { items: any[] }).items : []
   return items.filter((s) => typeof s?.sessionId === 'string' && s.origin !== 'subagent' && s.origin !== 'side' && !s.blank)
-    .map((s) => ({ sessionId: s.sessionId, title: typeof s.projections?.values?.title === 'string' && s.projections.values.title ? s.projections.values.title : S.untitled, updatedAt: Number(s.updatedAt) || 0, running: s.running === true, cwd: typeof s.cwd === 'string' ? s.cwd : undefined, preview: lastResponse(s.projections?.values?.turnOutline) }))
+    .map((s) => {
+      const { title, agentPreset, modelSelection, turnOutline } = s.projections?.values ?? {}
+      const model = selectionOf(modelSelection?.next ?? modelSelection?.lastUsed)
+      return { sessionId: s.sessionId, title: (typeof title === 'string' && title) || (agentPreset === 'dodo' ? '' : S.untitled), updatedAt: Number(s.updatedAt) || 0, running: s.running === true, cwd: typeof s.cwd === 'string' ? s.cwd : undefined, preview: lastResponse(turnOutline), ...(typeof agentPreset === 'string' ? { agentPreset } : {}), ...(model ? { model } : {}) }
+    })
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }

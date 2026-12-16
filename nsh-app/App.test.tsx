@@ -7,12 +7,15 @@ const list = { type: 'server-response', rpcId: 'x', result: { ok: true, value: {
   { sessionId: 'child', parentSessionId: 'new', origin: 'subagent', updatedAt: 3_000, running: false, blank: false, projections: { asOfSeq: 1, values: { title: 'Subagent' } } },
 ] } } }
 const paired = { paired: true, origin: ORIGIN, token: 'synthetic-device-token' }
+const capabilities = 'GET http://127.0.0.1:40001/v1/capabilities'
+const allowed = { body: { capabilities: { control: true } } }
+const computer = { [capabilities]: allowed, [`POST ${ORIGIN}/api/session/list`]: { body: list } }
 
 test('a linked phone opens on its chats, newest first, sending the device token', async () => {
   let auth = ''
   const app = await open('./App.tsx', {
     host: { handlers: { 'link.state': paired } },
-    network: { [`POST ${ORIGIN}/api/session/list`]: (req) => { auth = req.headers['authorization'] ?? ''; return { body: list } } },
+    network: { ...computer, [`POST ${ORIGIN}/api/session/list`]: (req) => { auth = req.headers['authorization'] ?? ''; return { body: list } } },
   })
   await app.waitFor('text:Newest chat')
   const texts = app.texts()
@@ -25,7 +28,7 @@ test('an unlinked phone scans the computer\'s QR and lands on its chats', async 
   let pairedWith = ''
   const app = await open('./App.tsx', {
     host: { handlers: { 'link.state': { paired: false }, 'link.scan': 'dshm1:synthetic', 'link.pair': (data: { text: string }) => { pairedWith = data.text; return paired } } },
-    network: { [`POST ${ORIGIN}/api/session/list`]: { body: list } },
+    network: computer,
   })
   await app.waitFor('text:Link your computer')
   await app.press('id:scan')
@@ -36,7 +39,7 @@ test('an unlinked phone scans the computer\'s QR and lands on its chats', async 
 test('an emoji pairing shows the four emoji while the computer\'s user compares them, and they go when it is done', async () => {
   const app = await open('./App.tsx', {
     host: { handlers: { 'link.state': { paired: false }, 'link.scan': 'dshm1:synthetic-v2', 'link.pair': paired } },
-    network: { [`POST ${ORIGIN}/api/session/list`]: { body: list } },
+    network: computer,
   })
   await app.waitFor('text:Link your computer')
   // The shell sends link.emoji while its link.pair waits on the computer's user.
@@ -61,7 +64,7 @@ test('a pasted code links with the Link button; a refused one says why and keeps
   let refuse = true
   const app = await open('./App.tsx', {
     host: { handlers: { 'link.state': { paired: false }, 'link.pair': (data: { text: string }) => { tried.push(data.text); if (refuse) throw new Error('link/expired'); return paired } } },
-    network: { [`POST ${ORIGIN}/api/session/list`]: { body: list } },
+    network: computer,
   })
   await app.waitFor('text:Link your computer')
   await app.press('id:paste')
@@ -81,7 +84,7 @@ test('a pasted code links with the Link button; a refused one says why and keeps
 test('a pairing link opened while linked that the computer refuses says why, and the phone stays linked', async () => {
   const app = await open('./App.tsx', {
     host: { handlers: { 'link.state': paired, 'link.pair': () => { throw new Error('link/expired') } } },
-    network: { [`POST ${ORIGIN}/api/session/list`]: { body: list } },
+    network: computer,
   })
   await app.waitFor('text:Newest chat')
   await app.host.send('pair', { text: 'dshm1:expired' })
@@ -96,7 +99,7 @@ const queueCheck = { id: 't1', kind: 'every', title: 'Queue check', prompt: 'Syn
 const releaseReview = { id: 't2', kind: 'at', title: 'Release review', prompt: 'Synthetic release prompt', scheduledAt: '2025-01-01T09:00:00.000Z', sessionId: 'old', status: 'inactive' }
 const args = (body: string | undefined) => JSON.parse(body ?? '{}').payload?.args
 const openTasks = async (network: Record<string, unknown>) => {
-  const app = await open('./App.tsx', { host: { handlers: { 'link.state': paired } }, network: { [`POST ${ORIGIN}/api/session/list`]: { body: list }, ...network } as any })
+  const app = await open('./App.tsx', { host: { handlers: { 'link.state': paired } }, network: { ...computer, ...network } as any })
   await app.waitFor('text:Newest chat')
   await app.press('id:more')
   await app.press('id:menu-schedules')
@@ -170,7 +173,7 @@ test('a chat\'s ⋯ menu opens its workspace files; a file mentioned there lands
   const app = await open('./App.tsx', {
     host: { handlers: { 'link.state': paired } },
     network: {
-      [`POST ${ORIGIN}/api/session/list`]: { body: list },
+      ...computer,
       [`POST ${ORIGIN}/api/workspaceFiles/list`]: (req) => { listed.push(JSON.parse(req.body ?? '{}').payload.args); return { body: { type: 'server-response', rpcId: 'x', result: { ok: true, value: { path: '', truncated: false, entries: [{ name: 'out.zip', type: 'file', size: 10 }] } } } } },
     },
   })
@@ -201,7 +204,7 @@ test('a computer that refuses this phone is said, without retrying; linking agai
   let diagnosed = 0, pairs = 0
   const app = await unreachable({ 'link.diagnose': () => { diagnosed++; return { relay: 'reachable', computer: 'reachable' } }, 'link.forget': null,
     'link.scan': 'dshm1:synthetic', 'link.pair': () => { if (++pairs === 1) throw new Error('link/expired'); return { ...paired, token: 'synthetic-new-token' } } },
-    { 'GET http://127.0.0.1:40001/v1/capabilities': { status: 401, body: '' } })
+    { [capabilities]: (req: { headers: Record<string, string> }) => req.headers.authorization === 'Bearer synthetic-new-token' ? allowed : { status: 401, body: '' } })
   await app.waitFor('text:This phone is no longer linked', { timeout: 12_000 })
   expect(app.texts()).toContain('Not retrying')
   expect(diagnosed > 0).toBe(true)
@@ -211,11 +214,12 @@ test('a computer that refuses this phone is said, without retrying; linking agai
   // A code the computer refuses: still linked as before, nothing forgotten.
   await app.press('id:reach-scan')
   await app.waitFor('text:This pairing code has expired. Make a new one on the computer.')
-  expect(app.texts()).toContain('Newest chat')
+  expect(app.texts()).not.toContain('Newest chat')
   expect(app.texts()).not.toContain('Link your computer')
   await app.press('id:relink')
   await app.press('id:reach-scan')
   await app.waitUntil(() => pairs === 2)
+  await app.waitFor('text:Newest chat')
   expect(app.host.calls().some((c) => c.name === 'link.forget')).toBe(false)
 })
 
@@ -236,6 +240,27 @@ for (const [reason, title] of [
   })
 }
 
+// A phone whose link is dead from the start: it reads only the computer's description until that answers, so
+// those reads must get the link rebuilt. A link just rebuilt has no failure of its own yet: the words stay.
+test('a computer out of reach from the start gets the link rebuilt, and the reason stays while the new link has none of its own', async () => {
+  let resets = 0, askedSince = 0
+  const app = await open('./App.tsx', {
+    clock: {},
+    host: { handlers: { 'link.state': paired, 'link.diagnose': { relay: 'reachable', computer: 'unreachable' }, 'link.reset': () => { resets++; return paired },
+      'link.lastFailure': () => { if (resets) askedSince++; return resets ? { reason: '', code: '', route: '', at: 0, dialMs: 30_000 } : { reason: 'no-answer', code: 'unreachable', route: 'tailcat', at: 1, dialMs: 30_000 } } } },
+    network: {},
+  })
+  await app.clock.runFor(5_000)
+  expect(app.texts()).toContain('No answer from your computer')
+  expect(resets).toBe(0)
+  await app.clock.runFor(60_000)
+  expect(resets).toBe(1)
+  await app.clock.runFor(20_000) // the parts were asked again since, of a link nothing has failed on yet
+  expect(askedSince > 0).toBe(true)
+  expect(app.texts()).toContain('No answer from your computer')
+  expect(app.texts()).not.toContain('Your computer isn’t answering')
+})
+
 test('a shell without link.lastFailure still says what DSH saw of each part', async () => {
   const app = await unreachable({ 'link.diagnose': { relay: 'reachable', computer: 'unreachable' } })
   await app.waitFor('text:Your computer isn’t answering', { timeout: 12_000 })
@@ -249,7 +274,7 @@ test('a shell without link.lastFailure still says what DSH saw of each part', as
 test('a new link while on the chats page: the workspaces come from the new connection', async () => {
   const app = await open('./src/fixtures/relinked/App.tsx', {
     host: { handlers: { 'link.state': { paired: true, origin: ORIGIN, token: 'one' }, 'link.pair': { paired: true, origin: ORIGIN, token: 'two' } } },
-    network: { [`POST ${ORIGIN}/api/session/list`]: { body: { type: 'server-response', rpcId: 'x', result: { ok: true, value: { items: [] } } } } },
+    network: { ...computer, [`POST ${ORIGIN}/api/session/list`]: ok({ items: [] }) },
   })
   await app.press('id:new-chat')
   await app.waitFor('text:linked-one')
@@ -261,7 +286,7 @@ test('a new link while on the chats page: the workspaces come from the new conne
 test('a new link while a chat is open: back to the new computer\'s chats', async () => {
   const app = await open('./src/fixtures/relinked/App.tsx', {
     host: { handlers: { 'link.state': { paired: true, origin: ORIGIN, token: 'one' }, 'link.pair': { paired: true, origin: ORIGIN, token: 'two' } } },
-    network: { [`POST ${ORIGIN}/api/session/list`]: { body: list } },
+    network: computer,
   })
   await app.waitFor('text:Newest chat')
   await app.press('text:Newest chat')

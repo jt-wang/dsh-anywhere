@@ -62,7 +62,7 @@ export async function prepareConfiguration(input: HostConfiguration, options: { 
     // Refuse state symlinks and canonicalize its parent before creating private state.
     // A new state directory gets owner-only ACLs on Windows as well; existing installs are left as configured.
     try { await lstat(dirname(raw.statePath)); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; await privateDirectory(dirname(raw.statePath)); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; await privateDirectory(dirname(raw.statePath), 'local-setup'); }
     const statePath = join(await realpath(dirname(raw.statePath)), basename(raw.statePath));
     try { const info = await lstat(statePath); if (!info.isFile() || info.isSymbolicLink()) throw new HostError('invalid_config'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }

@@ -8,8 +8,9 @@ export type Theme = 'system' | 'light' | 'dark'
 /** `answers`: an answer is ready or a turn stopped; `decisions`: the agent waits on the person; `banners`: news of
  * another chat while the app is open; `background`: the shell keeps watching running agents while the app is away. */
 export interface NotifyPrefs { answers: boolean; decisions: boolean; banners: boolean; background: boolean }
+type UpdateReminderPrefs = { shown: boolean; dismissedVersion?: string }
 /** `synced`: the language was handed to Android's per-app language once, so from then on that setting speaks for it. */
-export interface Prefs { theme: Theme; language: Language; notify: NotifyPrefs; workspaceView: WorkspaceViewPrefs; synced: boolean }
+export interface Prefs { theme: Theme; language: Language; notify: NotifyPrefs; workspaceView: WorkspaceViewPrefs; autoUpdate: boolean; autoUpdatePlugins: boolean; dodoIntroSeen: boolean; updateReminder: UpdateReminderPrefs; synced: boolean }
 
 const KEY = 'prefs'
 const THEMES: readonly Theme[] = ['system', 'light', 'dark']
@@ -22,10 +23,24 @@ export function prefsOf(raw: string | null): Prefs {
   try { const o = raw ? JSON.parse(raw) : {}; if (o && typeof o === 'object') v = o } catch {}
   const n = v.notify && typeof v.notify === 'object' ? v.notify : {}
   const notify = Object.fromEntries(Object.entries(DEFAULT_NOTIFY).map(([k, d]) => [k, typeof n[k] === 'boolean' ? n[k] : d])) as unknown as NotifyPrefs
-  return { theme: THEMES.includes(v.theme) ? v.theme : 'system', language: LANGUAGES.includes(v.language) ? v.language : 'system', notify, workspaceView: workspaceViewOf(v.workspaceView), synced: v.synced === true }
+  const reminder = v.updateReminder
+  const updateReminder = { shown: reminder?.shown === true, dismissedVersion: typeof reminder?.dismissedVersion === 'string' ? reminder.dismissedVersion : undefined }
+  return { theme: THEMES.includes(v.theme) ? v.theme : 'system', language: LANGUAGES.includes(v.language) ? v.language : 'system', notify, workspaceView: workspaceViewOf(v.workspaceView), autoUpdate: v.autoUpdate === true, autoUpdatePlugins: v.autoUpdatePlugins === true, dodoIntroSeen: v.dodoIntroSeen === true, updateReminder, synced: v.synced === true }
 }
 
 export const theme = signal<Theme>('system')
+export const autoUpdate = signal(false)
+export function enableAuto(enabled = true) { autoUpdate.set(enabled); save() }
+export const autoUpdatePlugins = signal(false)
+export function setAutoUpdatePlugins(enabled: boolean) { autoUpdatePlugins.set(enabled); save() }
+// Wait for storage before showing the intro, so it never flashes on a phone that has seen it.
+export const dodoIntroSeen = signal<boolean | undefined>(undefined)
+export function markDodoIntroSeen() { if (dodoIntroSeen() !== true) { dodoIntroSeen.set(true); save() } }
+// Undefined until storage is read, so a dismissed reminder cannot flash at launch.
+export const updateReminder = signal<UpdateReminderPrefs | undefined>(undefined)
+export function rememberUpdateReminder(dismissedVersion = updateReminder()?.dismissedVersion) {
+  updateReminder.set({ shown: true, dismissedVersion }); save()
+}
 export const notifyPrefs = signal<NotifyPrefs>(DEFAULT_NOTIFY)
 export const workspaceView = signal<WorkspaceViewPrefs>(DEFAULT_WORKSPACE_VIEW)
 let currentWorkspaceOrders: Record<string, string[]> = {}
@@ -76,7 +91,7 @@ async function followSystemLanguage() {
   else if (!synced || theirs !== language()) { try { await handOver(language()); synced = true; save() } catch {} }
 }
 
-const save = () => { Storage.setItem(KEY, JSON.stringify({ theme: theme(), language: language(), notify: notifyPrefs(), workspaceView: workspaceView(), synced })).catch(() => {}) }
+const save = () => { Storage.setItem(KEY, JSON.stringify({ theme: theme(), language: language(), notify: notifyPrefs(), workspaceView: workspaceView(), autoUpdate: autoUpdate(), autoUpdatePlugins: autoUpdatePlugins(), dodoIntroSeen: dodoIntroSeen(), updateReminder: updateReminder(), synced })).catch(() => {}) }
 export function setTheme(t: Theme) { theme.set(t); setColorScheme(t); save() }
 export function setLanguage(l: Language) { language.set(l); save(); if (synced) handOver(l).catch(() => {}) }
 export function setNotify(change: Partial<NotifyPrefs>) { notifyPrefs.set({ ...notifyPrefs(), ...change }); save() }
@@ -87,7 +102,9 @@ export async function loadPrefs() {
   try { raw = await Storage.getItem(KEY) } catch {}
   const p = prefsOf(raw)
   theme.set(p.theme); language.set(p.language); notifyPrefs.set(p.notify)
-  workspaceView.set(p.workspaceView); synced = p.synced
+  workspaceView.set(p.workspaceView); autoUpdate.set(p.autoUpdate); autoUpdatePlugins.set(p.autoUpdatePlugins); synced = p.synced
+  dodoIntroSeen.set(p.dodoIntroSeen)
+  updateReminder.set(p.updateReminder)
   if (p.theme !== 'system') setColorScheme(p.theme)
   void followSystemLanguage()
   // The per-app language is changed in the phone's settings, away from the app: coming back reads it again.

@@ -11,7 +11,7 @@ import { resolvePresented } from '../../host/src/presented.ts';
 // dsh-subagent catalog v3, SessionController continuation and experimental speech.
 // See .dev/team-board-rc5.md and .dev/dsh-official-alignment.md for release/roadmap evidence.
 // Later releases must be reviewed before extending this exact-version gate.
-export const featureChecksSupported = version => ['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'].includes(version);
+export const featureChecksSupported = version => ['0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.3.0-alpha.1', '0.3.0-rc.3'].includes(version);
 
 /** Independent real runtime: neither plugins nor counted calls leak into controllerChecks. */
 export async function featureChecks({ runtimeRoot, directories }) {
@@ -49,7 +49,7 @@ export async function featureChecks({ runtimeRoot, directories }) {
     const { ctx, deterministic } = runtime;
     const originalStream = deterministic.stream;
     const attempts = new Map();
-    const checkChildControls = ['0.2.3-alpha.2', '0.2.3-alpha.3'].includes(version);
+    const checkChildControls = ['0.2.3-alpha.2', '0.2.3-alpha.3', '0.3.0-alpha.1', '0.3.0-rc.3'].includes(version);
     const followUpStarted = Promise.withResolvers();
     let followUpInterrupted = false;
     deterministic.stream = async function* (options) {
@@ -264,7 +264,7 @@ export async function featureChecks({ runtimeRoot, directories }) {
     let calls = 0;
     const transcript = { text: 'SYNTHETIC_TRANSCRIPT', audioSeconds: 0.01, inferenceSeconds: 0 };
     const remove = runtime.ctx.speechToText.register({
-      info: { id: 'synthetic-speech', name: 'Synthetic contract provider, not ASR', location: 'host-local', languages: version === '0.2.3-alpha.3' ? ['auto', 'en'] : ['en'] },
+      info: { id: 'synthetic-speech', name: 'Synthetic contract provider, not ASR', location: 'host-local', languages: ['0.2.3-alpha.3', '0.3.0-alpha.1', '0.3.0-rc.3'].includes(version) ? ['auto', 'en'] : ['en'] },
       async transcribe(request, signal) {
         signal.throwIfAborted();
         assert.deepEqual(request.audio, audio); assert.equal(request.language, 'en');

@@ -62,7 +62,28 @@ test('a void acknowledgement does not fake enabled: readback can still report of
   expect(c.calls().slice(-2)).toEqual(['agentTeams/setEnabled', 'session/projections'])
 })
 
-test('reopening refreshes Teamwork rather than reusing the cached model catalog or the previous selection', async () => {
+test('reopening the model picker shows the changed Desktop catalog', async () => {
+  let current = catalog
+  const app = await picker(computer({ 'session/modelCatalog': () => ok(current) }))
+  await app.waitFor('id:model-sample-plain')
+  await app.back()
+  current = { default: { provider: 'sample', model: 'new' }, groups: [{ id: 'sample', name: 'Sample provider', models: [{ id: 'new', name: 'New model' }] }] }
+  await app.press('id:model')
+  await app.waitFor('id:model-sample-new')
+  expect(app.shows('id:model-sample-plain')).toBe(false)
+})
+
+test('DSH 0.3.0: the model picker falls back to models/catalog when session/modelCatalog is removed', async () => {
+  const c = computer({
+    'session/modelCatalog': () => ({ status: 404, body: '' }),
+    'models/catalog': () => ok(catalog),
+  })
+  const app = await picker(c)
+  await app.waitFor('id:model-sample-plain')
+  expect(c.calls()).toContain('models/catalog')
+})
+
+test('reopening refreshes Teamwork rather than reusing the previous selection', async () => {
   let enabled = false
   const c = computer({ 'session/projections': () => ok(projection(enabled)) }), app = await picker(c)
   await app.waitFor('text:Teamwork is off')

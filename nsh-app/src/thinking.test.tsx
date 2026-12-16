@@ -1,7 +1,7 @@
 import { expect, open, test } from 'nsh/test'
 
 const chat = () => open('./fixtures/thinking/App.tsx', { locale: 'en-US' })
-const finished = 'label:Ran commands · 12s', running = 'role:button[Analyzing the request]'
+const finished = 'label:Ran commands 12s', running = 'role:button[Analyzing the request]'
 const long = 90_000
 
 test('one thinking control per reply; only the final answer stays outside', async () => {
@@ -14,7 +14,7 @@ test('one thinking control per reply; only the final answer stays outside', asyn
   await app.press(finished); await app.waitFor('text:First thought paragraph 0.')
   expect(app.count('id:think-toggle-thought:a1')).toBe(0)
   await app.scroll('id:thread', 1000); await app.waitFor('id:process-pinned')
-  expect(app.count('id:process-pinned >> text:Ran commands · 12s')).toBe(1)
+  expect(app.count('id:process-pinned >> text:Ran commands 12s')).toBe(1)
   expect(app.count('id:think-collapse-reading')).toBe(0)
   await app.scroll('id:thread', 10000); await app.waitFor('text:Interim message.')
   expect(app.count('id:think-collapse-thought:a2')).toBe(0)

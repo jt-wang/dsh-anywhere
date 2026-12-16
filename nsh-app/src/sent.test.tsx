@@ -8,7 +8,7 @@ test('a sent message says where it is, a failed one says why, and a working agen
   expect(texts.includes('Sending…')).toBe(true)
   expect(texts.includes('Not sent. Tap to try again')).toBe(true)
   expect(texts.includes('Can’t reach your computer. Check that it is on and DSH is running.')).toBe(true)
-  expect(texts.includes('Analyzing the request · This gives the room id')).toBe(true)
+  expect(texts.includes('Analyzing the request This gives the room id')).toBe(true)
 })
 
 // A sending message with a full-size photo (3000×4000 px) in a short chat. scripts/scroll-content.mjs runs this file

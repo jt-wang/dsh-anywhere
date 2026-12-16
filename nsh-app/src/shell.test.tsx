@@ -39,6 +39,7 @@ test('a chat\'s ⋯ menu opens its terminals, which say the shell is outside the
   const app = await open('../App.tsx', {
     host: { handlers: { 'link.state': paired } },
     network: {
+      'GET http://127.0.0.1:40001/v1/capabilities': { body: { capabilities: { control: true } } },
       [`POST ${ORIGIN}/api/session/list`]: sessions,
       [`POST ${ORIGIN}/api/terminal/list`]: (req) => { asked = JSON.parse(req.body!).payload.args; return ok([shell]) },
     },
@@ -60,6 +61,7 @@ test('no terminals yet says so, and a failed list can be tried again', async () 
   const app = await open('../App.tsx', {
     host: { handlers: { 'link.state': paired } },
     network: {
+      'GET http://127.0.0.1:40001/v1/capabilities': { body: { capabilities: { control: true } } },
       [`POST ${ORIGIN}/api/session/list`]: sessions,
       [`POST ${ORIGIN}/api/terminal/list`]: () => (++reads === 1 ? { status: 502, body: '' } : ok([])),
     },
@@ -78,10 +80,11 @@ test('no terminals yet says so, and a failed list can be tried again', async () 
   expect(app.shows('id:new-terminal')).toBe(true)
 })
 
-test('a view-only phone sees why it cannot open terminals', async () => {
+test('an older companion that omits control and refuses terminal access shows one permission explanation', async () => {
   const app = await open('../App.tsx', {
     host: { handlers: { 'link.state': paired } },
     network: {
+      'GET http://127.0.0.1:40001/v1/capabilities': { body: { capabilities: {} } },
       [`POST ${ORIGIN}/api/session/list`]: sessions,
       [`POST ${ORIGIN}/api/terminal/list`]: () => ({ status: 403, body: '' }),
     },

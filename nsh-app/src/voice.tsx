@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, host, locale, safeAreaInsets, signal, Text, untracked, View } from 'nsh'
+import { cleanup, computed, effect, host, locale, safeAreaInsets, Scroll, signal, Text, untracked, View, windowSize } from 'nsh'
 import { language } from './strings.ts'
 import { dsh } from './state.ts'
 import { BottomSheet, Grabber, haptic, Icon, LiveDot } from './ui.tsx'
@@ -6,6 +6,7 @@ import { enableVoice } from './plugins.ts'
 import { diagnostics } from './diagnostics.ts'
 import { createVoice, unavailableCode, unreachable, voiceReadiness, type VoiceCatalog, type VoiceIo, type VoicePhase, type VoiceProvider, type VoiceSheet } from './voice.ts'
 import { voiceStrings } from './voice-strings.ts'
+import { SpeechDownload, requestedSource } from './speech-download.tsx'
 import { pluginStrings, reasonOf } from './plugins-strings.ts'
 
 const BARS = 32
@@ -48,6 +49,7 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
   try { cleanup(host.on('voice.level', voice.level)) } catch {}
   const begin = (primed = false) => {
     error.set('')
+    prepareError.set('')
     const why = props.blocked?.()
     if (why) { open({ kind: why }); return }
     void voice.start({ primed })
@@ -101,12 +103,14 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
     open('provider' in r ? { kind: r.state, provider: r.provider } : { kind: r.state })
   }
   const prepareError = signal('')
-  const prepare = async (provider: VoiceProvider) => {
+  const prepare = async (provider: VoiceProvider, args: Record<string, unknown>) => {
     prepareError.set('')
-    sheet.set({ kind: 'preparing', provider: { ...provider, preparation: { phase: 'checking' } } })
-    try { await client().rpc('speech/prepare', { providerId: provider.id }) }
-    catch { prepareError.set(words().prepareFailed); sheet.set({ kind: 'download', provider }) }
+    const pending = { kind: 'preparing' as const, provider: { ...provider, preparation: { phase: 'checking' } } }
+    sheet.set(pending)
+    try { await client().rpc('speech/prepare', args) }
+    catch { if (shown() && sheet() === pending) { prepareError.set(words().prepareFailed); sheet.set({ kind: 'download', provider }) } }
   }
+  const sheetProvider = () => (sheet() as { provider: VoiceProvider }).provider
 
   const primary = (id: string, label: string, press: () => void) => (
     <View role="button" testID={id} accessibilityLabel={label} onPress={press}
@@ -150,10 +154,6 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
       case 'unavailable': return { icon: 'info' as const, title: w.unavailableTitle, body: w.unavailableBody.replace('{code}', unavailableCode(s.provider.preparation)) }
     }
   }
-  const estimate = () => {
-    const s = sheet(), e = s && 'provider' in s ? s.provider.setupEstimate : undefined
-    return e ? words().estimate.replace('{gb}', String(Math.round(e.recommendedDiskBytes / 1e8) / 10)).replace('{min}', String(e.minimumMinutes)).replace('{max}', String(e.maximumMinutes)) : ''
-  }
   const actions = () => {
     const s = sheet(), w = words()
     if (!s) return null
@@ -169,7 +169,7 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
         return [primary('voice-sheet-check', w.checkAgain, () => { close(); begin() }), secondary('voice-sheet-later', w.notNow, close)]
       case 'primer': return [primary('voice-sheet-continue', w.continue, () => { close(); begin(true) }), secondary('voice-sheet-later', w.notNow, close)]
       case 'denied': return [primary('voice-sheet-settings', w.openSettings, () => { close(); void call('voice.settings', {}).catch(() => {}) }), secondary('voice-sheet-later', w.notNow, close)]
-      case 'download': return [primary('voice-sheet-download', w.download, () => void prepare(s.provider)), secondary('voice-sheet-later', w.notNow, close)]
+      case 'download': return secondary('voice-sheet-later', w.notNow, close)
       case 'preparing': return secondary('voice-sheet-close', w.close, close)
       case 'signin': case 'unavailable': return [primary('voice-sheet-check', w.checkAgain, () => void recheck()), secondary('voice-sheet-later', w.notNow, close)]
       case 'ready': return [primary('voice-sheet-record', w.record, () => { close(); begin() }), secondary('voice-sheet-later', w.notNow, close)]
@@ -229,16 +229,19 @@ export function createVoiceInput(props: { disabled: () => boolean; blocked?: () 
     ),
     Sheet: () => (
       <BottomSheet open={shown()} onOpenChange={(e) => { if (!e.open) close() }}>
-        <View testID={`voice-sheet-${sheet()?.kind ?? 'none'}`} class="pt-[10px] px-5 gap-[14px]" style={{ paddingBottom: insets().bottom + 12 }}>
+        <View testID={`voice-sheet-${sheet()?.kind === 'download' ? 'model' : sheet()?.kind ?? 'none'}`} class="pt-[10px] px-5 gap-[14px]" style={{ paddingBottom: insets().bottom + 12 }}>
           <Grabber />
           <View class="w-[48px] h-[48px] rounded-full bg-secondary items-center justify-center"><Icon name={content().icon} size={20} class="tint-foreground" /></View>
           <View class="gap-[6px]">
             <Text class="text-foreground text-[19px] leading-[25px] font-semibold">{content().title}</Text>
             <Text class="text-muted-foreground text-[15px] leading-[22px]">{content().body}</Text>
           </View>
-          <If when={sheet()?.kind === 'download' && estimate()}><Text testID="voice-sheet-estimate" class="text-muted-foreground text-[13px]">{estimate()}</Text></If>
-          <If when={sheet()?.kind === 'download' && (prepareError() || (sheet() as { provider?: VoiceProvider })?.provider?.preparation.phase === 'failed')}>
-            <Text testID="voice-sheet-failed" class="text-destructive text-[13px] leading-[18px]">{prepareError() || words().prepareFailed}</Text>
+          <If when={sheet()?.kind === 'download'}><Scroll style={{ maxHeight: Math.round(windowSize().height * 0.48) }}>
+            <If when={prepareError() && sheetProvider().preparation.phase !== 'failed'}><Text class="text-destructive text-[13px]">{prepareError()}</Text></If>
+            <SpeechDownload sheet client={client} provider={sheetProvider} disabled={props.disabled} prepare={args => void prepare(sheetProvider(), args)} />
+          </Scroll></If>
+          <If when={(sheet()?.kind === 'preparing' || sheet()?.kind === 'ready') && requestedSource(client(), sheetProvider())}>
+            <Text class="text-muted-foreground text-[13px]">{requestedSource(client(), sheetProvider())}</Text>
           </If>
           <If when={sheet()?.kind === 'missing' && enabling() === 'busy'}>
             <View testID="voice-sheet-enabling" class="flex-row items-center gap-[10px]"><LiveDot size={8} /><Text class="text-foreground text-[14px]">{words().turningOn}</Text></View>

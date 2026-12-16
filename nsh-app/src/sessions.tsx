@@ -1,22 +1,30 @@
 // The chat list, as DSH Desktop's sidebar shows it: chats under their workspaces (workspace/follow), pinned first,
 // archived hidden, a "+" to start a chat in a workspace. Subagent and blank chats stay out of the list.
-import { cleanup, computed, createAnimatedValue, effect, LayoutAnimation, List, locale, PanResponder, signal, Text, untracked, View } from 'nsh'
+import { cleanup, computed, createAnimatedValue, effect, Image, LayoutAnimation, List, locale, PanResponder, platform, signal, Text, untracked, View } from 'nsh'
 import { Input } from 'nsh/base'
 import { chatAction, chatMenu, RenameSheet, type ChatAction } from './manage.tsx'
 import { dragTo, release, swipeThresholds } from './swipe.ts'
 import { DECELERATE } from './motion.ts'
-import { Chevron, haptic, Icon, IconButton, LiveDot } from './ui.tsx'
+import { Chevron, chooseAction, haptic, Icon, iconAsset, IconButton, LiveDot } from './ui.tsx'
+import disclosureDown from '../assets/icons/disclosure-down.svg'
+import disclosureRight from '../assets/icons/disclosure-right.svg'
 import { ConnectionBar, SavedCopy } from './status.tsx'
+import { CompanionUpdateBanner, type UpdateOptions } from './companion-update.tsx'
 import { NewChat } from './newchat.tsx'
-import { appActive, asks, connection, dsh, network, offlineCache, pending, pollForeground, trying } from './state.ts'
+import { appActive, asks, catalogAnswered, connection, control, dsh, network, offlineCache, pending, pollForeground, readOnly, trying } from './state.ts'
 import { oneAtATime } from './progress.ts'
 import { ago, language, readable, S } from './strings.ts'
 import { problemOf } from './files.ts'
-import { archivedChats, searchChats, summaries, type ChatSummary } from './workspaces.ts'
+import { archivedChats, scopedCatalog, searchChats, summaries, type ChatSummary } from './workspaces.ts'
 import { applyWorkspaces, isArchived, isPinned, listedChats, listRead, resetChats, showSaved, titleOf, workspaces } from './chat-store.ts'
 import { moveLocalSession, rememberWorkspaceOrders, setWorkspaceView, syncWorkspaceOrders, workspaceView } from './prefs.ts'
 import { visibleWorkspaceChat, workspaceAccounts, workspaceViewRows, type WorkspaceViewRow } from './workspace-settings-view.ts'
 import { workspaceViewStrings } from './workspace-settings-view-strings.ts'
+import { linkDodo, localId, ready as dodoReady, refreshDodo, status as dodoStatus } from './dodo.ts'
+import { DodoMark, dodoRows, mayChangeDodo } from './dodo.tsx'
+import { dodoWords } from './dodo-strings.ts'
+import { modelName } from './models.ts'
+import { loadModelCatalog, modelCatalog } from './picker.tsx'
 
 export type Summary = ChatSummary
 
@@ -25,13 +33,36 @@ type Item =
   | { kind: 'chat'; id: string; chat: Summary; snippet?: string; account?: string; depth?: number }
   | { kind: 'toggle'; id: string; count: number }
 
-export function SessionsScreen(props: { onOpen: (s: Summary) => void; selected?: () => string | undefined; newChat: () => boolean; onNewChatClosed: () => void }) {
+export function SessionsScreen(props: { onOpen: (s: Summary) => void; selected?: () => string | undefined; newChat: () => boolean; onNewChatClosed: () => void; update?: UpdateOptions }) {
+  // iOS cancels an SVG fetch when its last cell goes away. Keep these loads alive as the first catalog replaces cached rows.
+  if (platform.os === 'ios') for (const asset of [iconAsset('pin', 14), disclosureDown, disclosureRight]) void Image.prefetch(asset).catch(e => console.warn('Could not preload chat list icon', e))
   const cache = offlineCache()
   const saved = cache?.data.list
   resetChats()
   showSaved(saved?.value ?? [])
   // Chats and titles come from the store: a fork, a rename here or in the chat, and the chat's own title show at once.
-  const chats = computed(() => listedChats().map((c) => { const t = titleOf(c.sessionId, c.title); return t === c.title ? c : { ...c, title: t } }))
+  cleanup(linkDodo(dsh())); pollForeground(refreshDodo)
+  // The read-only catalog has no preset; retain its private workspace membership across status changes.
+  const dodoWorkspace = computed(() => workspaces().list().find(w => w.workspaceId === dodoStatus().workspaceId))
+  const dodoSessions = computed(() => new Set([
+    ...(dodoWorkspace()?.sessionIds ?? []),
+    ...(dodoReady()?.conversations.map(c => localId(c.session)) ?? []),
+    ...listedChats().filter(c => c.agentPreset === 'dodo').map(c => c.sessionId),
+  ]))
+  const chats = computed(() => listedChats().filter(c => !dodoSessions().has(c.sessionId)).map((c) => { const t = titleOf(c.sessionId, c.title); return t === c.title ? c : { ...c, title: t } }))
+  let requestedModels = false
+  effect(() => {
+    if (!requestedModels && !modelCatalog() && chats().some(c => c.model)) {
+      requestedModels = true
+      void loadModelCatalog().catch(() => {}) // The raw model IDs are already available.
+    }
+  })
+  const projectWorkspaces = computed(() => {
+    const all = workspaces().list(), workspace = dodoWorkspace()
+    if (workspace) return all.filter(w => w !== workspace)
+    // An explicit mobile workspace can give the same project a different ID than the owner registry.
+    return all.filter(w => !w.sessionIds.length || !w.sessionIds.every(id => dodoSessions().has(id)))
+  })
   if (cache?.data.workspaces) applyWorkspaces({ type: 'baseline', value: cache.data.workspaces.value })
   const copiedAt = signal(saved?.at ?? 0)
   const fresh = signal(false)
@@ -51,33 +82,39 @@ export function SessionsScreen(props: { onOpen: (s: Summary) => void; selected?:
   const list = () => dsh().rpc('session/list', { _request: {} })
   let stopped = false
   const load = oneAtATime(async () => {
-    if (stopped || !appActive() || (!network() && !trying())) { loading.set(false); return }
+    if (stopped || control() === undefined || !appActive() || (!network() && !trying())) { loading.set(false); return }
     // A refresh that cannot reach the computer keeps the chats it has: the connection bar speaks for the connection
     // (back from the background, the first refresh often goes out before the connection is back).
     try {
       const install = listRead()
-      const value = summaries(await list().catch(async (e) => {
+      const scoped = readOnly() ? await scopedCatalog(dsh()) : undefined
+      const value = scoped?.chats ?? summaries(await list().catch(async (e) => {
         await new Promise((r) => setTimeout(r, 400))
-        if (stopped || !appActive() || (!network() && !trying())) throw e
+        if (stopped || readOnly() || !appActive() || (!network() && !trying())) throw e
         return list()
       }))
-      if (stopped) return
-      install(value); known.set(true); fresh.set(true); copiedAt.set(Date.now()); error.set(''); cache?.list(value)
-    } catch (e) { if (!stopped) error.set(problemOf(e) === 'offline' ? '' : readable(e)) } finally { if (!stopped) loading.set(false) }
+      if (stopped || !!scoped !== readOnly()) return
+      if (scoped) { applyWorkspaces({ type: 'baseline', value: { items: scoped.items } }); catalogAnswered(true) }
+      install(value); known.set(true); fresh.set(true); copiedAt.set(Date.now()); error.set(''); cache?.list(value, !!scoped)
+    } catch (e) { if (!stopped) { if (readOnly()) catalogAnswered(false); error.set(problemOf(e) === 'offline' ? '' : readable(e)) } } finally { if (!stopped) loading.set(false) }
   })
-  const pull = async () => { refreshing.set(true); await load(); refreshing.set(false) }
-  pollForeground(load)
+  const pull = async () => { refreshing.set(true); await Promise.all([load(), refreshDodo()]); refreshing.set(false) }
+  pollForeground(load, () => control() !== undefined)
   cleanup(() => { stopped = true; cache?.flush() })
   // After the first frame, a change (a chat pinned, archived, brought back) moves the rows rather than jumping them.
   let followed = false
-  cleanup(dsh().stream('workspace/follow', {}, (frame) => {
-    if (followed) LayoutAnimation.configureNext(LayoutAnimation.create(220, 'easeInEaseOut', 'opacity'))
-    followed = true; applyWorkspaces(frame)
-  }, (e) => error.set(readable(e))))
+  effect(() => {
+    if (control() !== true) return
+    const api = untracked(dsh)
+    cleanup(api.stream('workspace/follow', {}, (frame) => {
+      if (followed) LayoutAnimation.configureNext(LayoutAnimation.create(220, 'easeInEaseOut', 'opacity'))
+      followed = true; applyWorkspaces(frame)
+    }, (e) => error.set(readable(e))))
+  })
   // What the list shows is saved for offline, whichever of the follow stream or an action's reply changed it.
   effect(() => { const w = workspaces(); if (w.loaded) untracked(() => cache?.workspaces(w.snapshot())) })
   effect(() => {
-    const orders = workspaceAccounts(workspaces(), chats(), workspaceView())
+    const orders = workspaceAccounts(workspaces(), chats(), workspaceView(), projectWorkspaces())
     rememberWorkspaceOrders(orders)
     // A bounded/offline cached list is not complete membership, and must not prune saved manual slots.
     if (workspaces().loaded && followed && fresh()) syncWorkspaceOrders(orders)
@@ -86,7 +123,7 @@ export function SessionsScreen(props: { onOpen: (s: Summary) => void; selected?:
   let searchTimer: ReturnType<typeof setTimeout> | undefined
   const search = (text: string) => {
     query.set(text); hits.set([]); clearTimeout(searchTimer)
-    if (!text.trim()) return
+    if (!text.trim() || control() !== true) return
     searchTimer = setTimeout(async () => {
       try {
         const v = await dsh().rpc<{ items?: { sessionId: string; snippet?: string }[] }>('session/search', { request: { query: text.trim() } })
@@ -97,36 +134,62 @@ export function SessionsScreen(props: { onOpen: (s: Summary) => void; selected?:
   cleanup(() => clearTimeout(searchTimer))
   const searching = () => Boolean(query().trim())
   // Read the existing question/permission reducer, never a second polling or notification system.
-  const waiting = computed(() => { asks(); const ids = new Set(pending.sessionsWaiting()), registry = workspaces(), prefs = workspaceView(); return chats().filter((c) => ids.has(c.sessionId) && visibleWorkspaceChat(registry, c.sessionId, prefs.archivedFilter)) })
+  const waiting = computed(() => { asks(); const ids = new Set(pending.sessionsWaiting()), registry = workspaces(), prefs = workspaceView(); return chats().filter((c) => (readOnly() ? c.waitingForAnswer : ids.has(c.sessionId)) && visibleWorkspaceChat(registry, c.sessionId, prefs.archivedFilter)) })
   // In split view the current request is already visible; successive taps visit every waiting chat.
   const nextWaiting = () => { const list = waiting(), at = list.findIndex((c) => c.sessionId === props.selected?.()); return list[(at + 1) % list.length] }
+  const dodoNotice = () => { const state = dodoStatus().state, w = dodoWords(); return state === 'old' ? w.updateCompanion : state === 'unsupported' ? w.unsupported : state === 'forbidden' ? `${w.scope}. ${w.forbidden}` : '' }
+  const archivedDodo = computed(() => control() === true && dodoReady()?.conversations.length === 0
+    ? listedChats().find(c => c.agentPreset === 'dodo' && isArchived(c.sessionId))?.sessionId : undefined)
+  const dodoSelected = () => dodoReady()?.conversations.some(c => localId(c.session) === props.selected?.()) ?? false
+  const pinnedDodo = computed(() => {
+    const id = archivedDodo(), copy = dodoWords()
+    return id ? [{ sessionId: id, title: 'Dodo', running: false, waitingForAnswer: false, updatedAt: 0, snippet: mayChangeDodo() ? copy.archivedRestore : copy.archivedLabel }] : dodoRows('list')
+  })
+  const openDodo = async (chat: Summary) => {
+    if (archivedDodo() !== chat.sessionId) return props.onOpen(chat)
+    if (!mayChangeDodo()) return
+    try {
+      const action = await chooseAction({ title: chat.title, actions: [{ id: 'unarchive', label: dodoWords().restore, icon: 'restore' }] })
+      if (action !== 'unarchive' || !mayChangeDodo() || archivedDodo() !== chat.sessionId) return
+      await chatAction('unarchive', chat); await refreshDodo()
+    } catch (e) { error.set(readable(e)) }
+  }
   const items = (): Item[] => {
     const prefs = workspaceView()
-    if (searching()) return searchChats(chats().filter(c => visibleWorkspaceChat(workspaces(), c.sessionId, prefs.archivedFilter)), query(), hits().filter(h => visibleWorkspaceChat(workspaces(), h.sessionId, prefs.archivedFilter))).map((c) => ({ kind: 'chat' as const, id: `r:${c.sessionId}`, chat: { ...c, title: c.title || S.untitled }, snippet: c.snippet }))
+    if (searching()) return searchChats(chats().filter(c => visibleWorkspaceChat(workspaces(), c.sessionId, prefs.archivedFilter)), query(), hits().filter(h => !dodoSessions().has(h.sessionId) && visibleWorkspaceChat(workspaces(), h.sessionId, prefs.archivedFilter))).map((c) => ({ kind: 'chat' as const, id: `r:${c.sessionId}`, chat: { ...c, title: c.title || S.untitled }, snippet: c.snippet }))
     const row = (c: Summary): Item => ({ kind: 'chat', id: c.sessionId, chat: c })
     const archived = archivedChats(workspaces(), chats())
     return [
-      ...workspaceViewRows(workspaces(), chats(), prefs),
+      ...workspaceViewRows(workspaces(), chats(), prefs, projectWorkspaces()),
       // Archived is a header of its own that opens and closes, its chats under it.
       ...(prefs.archivedFilter === 'default' && archived.length ? [{ kind: 'toggle' as const, id: 'toggle', count: archived.length }, ...(showArchived() ? archived.map(row) : [])] : []),
     ]
   }
   const localMove = (item: Extract<Item, { kind: 'chat' }>, down: boolean) => {
     if (item.account === undefined) return
-    const members = workspaceViewRows(workspaces(), chats(), workspaceView()).filter((r): r is Extract<WorkspaceViewRow, { kind: 'chat' }> => r.kind === 'chat' && r.account === item.account && isPinned(r.id) === isPinned(item.chat.sessionId)).map(r => r.id)
+    const members = workspaceViewRows(workspaces(), chats(), workspaceView(), projectWorkspaces()).filter((r): r is Extract<WorkspaceViewRow, { kind: 'chat' }> => r.kind === 'chat' && r.account === item.account && isPinned(r.id) === isPinned(item.chat.sessionId)).map(r => r.id)
     const at = members.indexOf(item.chat.sessionId)
     if ((!down && at <= 0) || (down && at >= members.length - 1)) return
     moveLocalSession(item.account, item.chat.sessionId, members[at + (down ? 2 : -1)])
   }
   const menu = (chat: Summary) => chatMenu(chat, { pinned: isPinned(chat.sessionId), archived: isArchived(chat.sessionId) }, () => renaming.set(chat), (m) => error.set(m), props.onOpen)
   const sheetOpen = () => props.newChat() || startIn() !== undefined
+  const savedCopyAt = () => !fresh() || connection() !== 'online' ? copiedAt() : 0
+  const cacheFailed = () => cache?.failed() ?? false
   return (
     <View class="flex-1 bg-background">
       <ConnectionBar always />
-      <SavedCopy at={!fresh() || connection() !== 'online' ? copiedAt() : 0} failed={cache?.failed() ?? false} />
+      <SavedCopy at={savedCopyAt()} failed={cacheFailed()} />
+      <CompanionUpdateBanner pin={props.update?.pin} pollMs={props.update?.pollMs} timeoutMs={props.update?.timeoutMs} />
+      <Each of={pinnedDodo()} key={c => c.sessionId}>{chat => <View role="button" testID={`dodo-row-${chat().sessionId}`} accessibilityLabel={`${chat().title}, ${chat().snippet}`} accessibilityState={{ selected: dodoSelected(), disabled: chat().sessionId === archivedDodo() && !mayChangeDodo() }} onPress={() => openDodo(chat())} class={`mx-3 px-[10px] py-[10px] rounded-[10px] ${dodoSelected() ? 'bg-secondary' : ''} active:bg-secondary flex-row items-center gap-[10px]`}>
+        <DodoMark size="list" ring={dodoSelected() ? 'bg-secondary' : undefined} waiting={chat().waitingForAnswer} running={chat().running} />
+        <View class="flex-1"><Text class="text-foreground text-[15px] leading-[21px] font-medium line-clamp-1">{chat().title}</Text><Text class="text-muted-foreground text-[12px] leading-[18px] line-clamp-2">{chat().snippet}</Text></View>
+        <Chevron dir="right" font={12} />
+      </View>}</Each>
+      <If when={pinnedDodo().length}><View class="h-[0.5px] bg-border mx-4" /></If>
       <If when={!searching() && waiting().length}>
         <View role="button" testID="needs-you" accessibilityLabel={`${S.waiting}: ${waiting().length}. ${nextWaiting()?.title ?? ''}`} onPress={() => { const next = nextWaiting(); if (next) props.onOpen(next) }} class="mx-3 my-1 flex-row items-center gap-[10px] rounded-[12px] border border-border bg-card px-[10px] py-[10px] active:bg-secondary">
-          <Icon name="message" size={15} class={nextWaiting()?.sessionId === props.selected?.() ? 'tint-muted-foreground' : 'tint-attention'} />
+          <Icon name="message" size={15} class={nextWaiting()?.sessionId === props.selected?.() ? 'tint-muted-foreground' : 'tint-amber-500'} />
           <View class="flex-1 gap-[2px]"><Text class="text-foreground text-[15px] leading-[21px] font-medium">{S.waiting}</Text><Text class="text-muted-foreground text-[12px] leading-[18px] line-clamp-1">{nextWaiting()?.title ?? ''}</Text></View>
           <Text class="text-muted-foreground text-[12px] tabular-nums">{String(waiting().length)}</Text><Chevron dir="right" font={12} />
         </View>
@@ -141,44 +204,53 @@ export function SessionsScreen(props: { onOpen: (s: Summary) => void; selected?:
       <If when={error() && connection() !== 'offline'}>
         <View class="mx-4 my-2 rounded-[10px] bg-secondary px-3 py-2"><Text class="text-destructive text-[13px] leading-[18px]">{error()}</Text></View>
       </If>
-      <List each={items()} keyExtractor={(i) => i.id} estimatedItemSize={57} refreshing={refreshing()} onRefresh={pull} testID="sessions" style={{ flex: 1 }} contentStyle={{ paddingBottom: 24 }}>
-        {(i) => (
+      <List each={items()} keyExtractor={(i) => i.id} estimatedItemSize={57} refreshing={refreshing()} onRefresh={pull} testID="sessions" style={{ flex: 1 }} contentStyle={{ paddingBottom: 24 }}
+        header={() => <View><If when={dodoNotice()}><Text class="mx-4 my-2 text-muted-foreground text-[13px] leading-[18px]">{dodoNotice()}</Text></If>
+          <If when={searching() && !items().length}><Text class="mx-4 my-2 text-center text-muted-foreground text-[15px]">{S.noResults}</Text></If></View>}>
+        {(i) => {
+          let lastChat: Extract<Item, { kind: 'chat' }> | undefined
+          let lastToggle: Extract<Item, { kind: 'toggle' }> | undefined
+          let lastHeader: Extract<Item, { kind: 'header' }> | undefined
+          const chatItem = () => { const cur = i(); if (cur?.kind === 'chat') lastChat = cur; return lastChat! }
+          const toggleItem = () => { const cur = i(); if (cur?.kind === 'toggle') lastToggle = cur; return lastToggle! }
+          const headerItem = () => { const cur = i(); if (cur?.kind === 'header') lastHeader = cur; return lastHeader! }
+          return (
           <>
-            <If when={i().kind === 'chat'}><View style={{ marginLeft: ((i() as Extract<Item, { kind: 'chat' }>).depth ?? 0) * 12 }}><ChatRow chat={() => (i() as Extract<Item, { kind: 'chat' }>).chat} snippet={() => (i() as Extract<Item, { kind: 'chat' }>).snippet} onOpen={props.onOpen} onMenu={menu}
-              selected={() => props.selected?.() === (i() as Extract<Item, { kind: 'chat' }>).chat.sessionId}
-              pinned={() => isPinned((i() as Extract<Item, { kind: 'chat' }>).chat.sessionId)}
-              archived={() => isArchived((i() as Extract<Item, { kind: 'chat' }>).chat.sessionId)} onError={(m) => error.set(m)} />
-              <If when={workspaceView().orderBy === 'manual' && (i() as Extract<Item, { kind: 'chat' }>).account !== undefined && !searching()}><View class="flex-row justify-end px-3">
-                <IconButton name="arrowUp" testID={`local-chat-up-${(i() as Extract<Item, { kind: 'chat' }>).chat.sessionId}`} label={workspaceViewStrings(language() === 'system' ? locale() : language()).up} onPress={() => localMove(i() as Extract<Item, { kind: 'chat' }>, false)} />
-                <IconButton name="chevronDown" testID={`local-chat-down-${(i() as Extract<Item, { kind: 'chat' }>).chat.sessionId}`} label={workspaceViewStrings(language() === 'system' ? locale() : language()).down} onPress={() => localMove(i() as Extract<Item, { kind: 'chat' }>, true)} />
+            <If when={i()?.kind === 'chat'}><View style={{ marginLeft: (chatItem().depth ?? 0) * 12 }}><ChatRow chat={() => chatItem().chat} snippet={() => chatItem().snippet} onOpen={props.onOpen} onMenu={menu}
+              selected={() => props.selected?.() === chatItem().chat.sessionId}
+              pinned={() => isPinned(chatItem().chat.sessionId)}
+              archived={() => isArchived(chatItem().chat.sessionId)} onError={(m) => error.set(m)} />
+              <If when={workspaceView().orderBy === 'manual' && chatItem().account !== undefined && !searching()}><View class="flex-row justify-end px-3">
+                <IconButton name="arrowUp" testID={`local-chat-up-${chatItem().chat.sessionId}`} label={workspaceViewStrings(language() === 'system' ? locale() : language()).up} onPress={() => localMove(chatItem(), false)} />
+                <IconButton name="chevronDown" testID={`local-chat-down-${chatItem().chat.sessionId}`} label={workspaceViewStrings(language() === 'system' ? locale() : language()).down} onPress={() => localMove(chatItem(), true)} />
               </View></If>
             </View></If>
-            <If when={i().kind === 'toggle'}>
+            <If when={i()?.kind === 'toggle'}>
               <View role="button" testID="toggle-archived" accessibilityState={{ expanded: showArchived() }} onPress={() => { haptic('tick'); showArchived.update((v) => !v) }}
                 class="self-start flex-row items-center gap-[5px] ml-2 mt-4 pl-3 pr-2 py-2 rounded-[8px] active:bg-secondary">
-                <Text class="text-muted-foreground text-[13px] font-medium">{S.showArchived((i() as Extract<Item, { kind: 'toggle' }>).count)}</Text>
+                <Text class="text-muted-foreground text-[13px] font-medium">{S.showArchived(toggleItem().count)}</Text>
                 <If when={showArchived()}><Chevron dir="down" font={13} /></If>
                 <If when={!showArchived()}><Chevron dir="right" font={13} /></If>
               </View>
             </If>
-            <If when={i().kind === 'header'}>
-              <View class="flex-row items-center gap-[6px] pl-[22px] pr-3 pt-1" style={{ marginLeft: (i() as Extract<Item, { kind: 'header' }>).depth * 12 }}>
-                <View role="button" testID={`workspace-group-${(i() as Extract<Item, { kind: 'header' }>).id}`} accessibilityLabel={(i() as Extract<Item, { kind: 'header' }>).title} accessibilityState={{ expanded: (i() as Extract<Item, { kind: 'header' }>).expanded }} class="flex-1 min-h-[44px] flex-row items-center gap-2" onPress={() => { const g = i() as Extract<Item, { kind: 'header' }>; setWorkspaceView({ groupExpansion: { ...workspaceView().groupExpansion, [g.workspaceId ?? '']: !g.expanded } }) }}>
-                  <Chevron dir={(i() as Extract<Item, { kind: 'header' }>).expanded ? 'down' : 'right'} font={13} />
-                  <If when={(i() as Extract<Item, { kind: 'header' }>).workspaceId}><Icon name="folder" size={14} /></If>
-                  <Text class="flex-1 text-muted-foreground text-[12px] font-medium line-clamp-1">{(i() as Extract<Item, { kind: 'header' }>).title}</Text>
+            <If when={i()?.kind === 'header'}>
+              <View class="flex-row items-center gap-[6px] pl-[22px] pr-3 pt-1" style={{ marginLeft: headerItem().depth * 12 }}>
+                <View role="button" testID={`workspace-group-${headerItem().id}`} accessibilityLabel={headerItem().title} accessibilityState={{ expanded: headerItem().expanded }} class="flex-1 min-h-[44px] flex-row items-center gap-2" onPress={() => { const g = headerItem(); setWorkspaceView({ groupExpansion: { ...workspaceView().groupExpansion, [g.workspaceId ?? '']: !g.expanded } }) }}>
+                  <Chevron testID="folder-chevron" dir={headerItem().expanded ? 'down' : 'right'} font={13} />
+                  <If when={headerItem().workspaceId}><Icon name="folder" size={14} /></If>
+                  <Text class="flex-1 text-muted-foreground text-[12px] font-medium line-clamp-1">{headerItem().title}</Text>
                 </View>
-                <If when={(i() as Extract<Item, { kind: 'header' }>).workspaceId}>
-                  <IconButton name="plus" label={S.newChat} testID={`new-in-${(i() as Extract<Item, { kind: 'header' }>).workspaceId}`} onPress={() => { const id = (i() as Extract<Item, { kind: 'header' }>).workspaceId!; setWorkspaceView({ groupExpansion: { ...workspaceView().groupExpansion, [id]: true } }); startIn.set(id) }}
+                <If when={!readOnly() && headerItem().workspaceId}>
+                  <IconButton name="plus" label={S.newChat} testID={`new-in-${headerItem().workspaceId}`} onPress={() => { const id = headerItem().workspaceId!; setWorkspaceView({ groupExpansion: { ...workspaceView().groupExpansion, [id]: true } }); startIn.set(id) }}
                     size={16} class="w-[28px] h-[28px]" iconClass="tint-muted-foreground" />
                 </If>
               </View>
             </If>
           </>
-        )}
+          )
+        }}
       </List>
-      <If when={searching() && !items().length}><View class="absolute inset-0 items-center justify-center pointer-events-none"><Text class="text-muted-foreground text-[15px]">{S.noResults}</Text></View></If>
-      <If when={!chats().length && !loading() && (!error() || connection() === 'offline') && !searching()}><View class="absolute inset-0 items-center justify-center px-6 pointer-events-none"><Text class="text-muted-foreground text-[15px] text-center">{known() ? S.empty : S.noSavedChats}</Text></View></If>
+      <If when={!chats().length && !pinnedDodo().length && !loading() && (!error() || connection() === 'offline') && !searching()}><View class="absolute inset-0 items-center justify-center px-6 pointer-events-none"><Text class="text-muted-foreground text-[15px] text-center">{known() ? S.empty : S.noSavedChats}</Text></View></If>
       <NewChat open={sheetOpen} workspaces={() => workspaces().list()} chats={chats} workspaceId={startIn}
         onClose={() => { startIn.set(undefined); props.onNewChatClosed() }}
         onCreated={(sessionId, where) => { startIn.set(undefined); props.onNewChatClosed(); props.onOpen({ sessionId, title: S.untitled, updatedAt: Date.now(), running: false, ...(where ? { cwd: where.path, project: where.title } : {}) }) }} />
@@ -198,7 +270,7 @@ function ChatRow(props: { chat: () => Summary; snippet: () => string | undefined
   let width = 360, start = 0, offset = 0, armed = false
   // NSH still fires the row's long press 400 ms in after a slow swipe took the touch: a swipe silences it.
   let swiping = false
-  const actions = () => (props.archived() ? 0 : 2 * ACTION)
+  const actions = () => (readOnly() || props.archived() ? 0 : 2 * ACTION)
   const close = () => { offset = 0; x.spring(0, spring); if (closeOpen === close) closeOpen = undefined }
   // The list reuses the cell for another chat: it starts closed.
   effect(() => { props.chat().sessionId; offset = 0; x.set(0); if (closeOpen === close) closeOpen = undefined })
@@ -226,8 +298,9 @@ function ChatRow(props: { chat: () => Summary; snippet: () => string | undefined
   const swipes = () => actions() > 0
   // One state for the row: a chat whose agent waits on a question or an approval reads only "Waiting for you", not
   // also Working with a live dot.
-  const waiting = () => (asks(), pending.sessionsWaiting().includes(props.chat().sessionId))
+  const waiting = () => readOnly() ? props.chat().waitingForAnswer : (asks(), pending.sessionsWaiting().includes(props.chat().sessionId))
   const working = () => props.chat().running && !waiting()
+  const model = () => { const s = props.chat().model; return s && modelName(modelCatalog(), s) }
   return (
     <View class="mx-3 rounded-[10px] overflow-hidden" onLayout={(e) => { width = e.bounds.size.width }}>
       <If when={swipes()}>
@@ -240,7 +313,7 @@ function ChatRow(props: { chat: () => Summary; snippet: () => string | undefined
           </View>
         </View>
       </If>
-      <View role="button" testID={`session-${props.chat().sessionId}`} accessibilityState={{ selected: props.selected?.() ?? false }} onPress={() => (offset < 0 ? close() : props.onOpen(props.chat()))} onLongPress={() => { if (!swiping && offset === 0) { haptic('press'); props.onMenu(props.chat()) } }}
+      <View role="button" testID={`session-${props.chat().sessionId}`} accessibilityState={{ selected: props.selected?.() ?? false }} onPress={() => (offset < 0 ? close() : props.onOpen(props.chat()))} onLongPress={() => { if (!readOnly() && !swiping && offset === 0) { haptic('press'); props.onMenu(props.chat()) } }}
         {...(swipes() ? { panActivation: { activeOffsetX: 12, failOffsetY: 10 }, ...responder.panHandlers } : {})}
         style={{ translate: [x, 0] }} class={`px-[10px] py-2 min-h-[57px] justify-center rounded-[10px] ${props.selected?.() ? 'bg-secondary' : 'bg-background'} active:bg-secondary transition-colors duration-150`}>
       <View class="flex-row items-center gap-2">
@@ -252,7 +325,12 @@ function ChatRow(props: { chat: () => Summary; snippet: () => string | undefined
         </If>
       </View>
       <If when={props.snippet()}><Text class="mt-[2px] text-muted-foreground text-[12px] leading-[18px] line-clamp-2">{props.snippet()}</Text></If>
-      <If when={!props.snippet() && (working() || props.chat().project || props.chat().cwd)}><Text class="mt-[2px] text-muted-foreground text-[12px] leading-[18px] line-clamp-1">{working() ? S.working : (props.chat().project || props.chat().cwd?.split(/[\\/]/).filter(Boolean).at(-1) || '')}</Text></If>
+      <If when={!props.snippet() && (working() || props.chat().project || props.chat().cwd || model())}>
+        <View class="mt-[2px] flex-row items-center gap-2">
+          <Text class="flex-1 text-muted-foreground text-[12px] leading-[18px] line-clamp-1">{working() ? S.working : (props.chat().project || props.chat().cwd?.split(/[\\/]/).filter(Boolean).at(-1) || '')}</Text>
+          <If when={model()}><Text testID={`row-model-${props.chat().sessionId}`} class="shrink max-w-[50%] text-right text-muted-foreground text-[12px] leading-[18px] line-clamp-1">{model()}</Text></If>
+        </View>
+      </If>
       </View>
     </View>
   )

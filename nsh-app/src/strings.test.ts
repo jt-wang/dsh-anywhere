@@ -27,6 +27,7 @@ test('an error reads as what went wrong for the person: the phone\'s own failure
   expect(readable(new DshError('unauthorized', 'x'), en)).toBe('The computer no longer accepts this phone. Link it again.')
   expect(readable(new DshError('http/502', 'HTTP 502'), en)).toBe('The computer answered with an error (502). Try again.')
   expect(readable(new DshError('session/steer-unavailable', 'Steering is unavailable now'), en)).toBe('Steering is unavailable now')
+  expect(readable({ code: 'session/model-unavailable', message: 'Select an available model before sending a message.' }, en)).toBe('This model isn\'t available on your computer. Choose another model.')
   expect(readable(new Error(''), en)).toBe('Something went wrong. Try again.')
   expect(readable('odd', en)).toBe('Something went wrong. Try again.')
   expect(readable(new DshError('timeout', 'x'), stringsFor('ru-RU'))).toBe('Компьютер не ответил. Попробуйте ещё раз.')

@@ -8,7 +8,7 @@ export const VOICE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 type Json = any
 const ns = (name: string, value: Record<string, Json>, extra: Record<string, Json> = {}) => ({ ns: name, schema: {}, value, base: {}, user: value, revision: 1, applies: 'live', autoGenerate: false, secrets: [], ...extra })
 
-export function computerDsh(options: { control?: boolean; down?: boolean; slow?: boolean; selfVersion?: string } = {}) {
+export function computerDsh(options: { control?: boolean; down?: boolean; slow?: boolean; selfVersion?: string; pluginUpdates?: 1 | 2; running?: boolean; updateDelay?: number; lostUpdate?: boolean; noHmr?: boolean } = {}) {
   const selfVersion = options.selfVersion ?? '0.8.7'
   let down = !!options.down, conflict = false
   const calls: { method: string; args: Record<string, Json> }[] = []
@@ -31,12 +31,16 @@ export function computerDsh(options: { control?: boolean; down?: boolean; slow?:
     bundle('@deepseek-ai/dsh-cua-bundle', { version: '0.2.2', enabled: true, removable: false, listedByDefault: true }),
     bundle(SELF, { official: false, availability: 'profile', version: selfVersion, enabled: true, removable: true, update: 'registry', meta: { title: 'DSH Anywhere' } }),
   ]
-  const registry = { url: 'https://registry.npmjs.org/' }
+  const registry = 'https://registry.example/plugins/'
   const newer: Record<string, string> = { [SELF]: '0.8.8', [VOICE]: '0.2.3' }
+  if (options.pluginUpdates) {
+    bundles[0]!.version = '0.1.0'; newer[VOICE] = '0.2.0'
+    bundles[1]!.update = 'registry'; newer[bundles[1]!.name] = options.pluginUpdates === 2 ? '0.3.0' : bundles[1]!.version
+  }
   const applied = (target: string) => ({ changed: true, application: 'applied', stage: 'enable', target })
   const answer = (method: string, args: Record<string, Json>): Json => {
     switch (method) {
-      case 'session/list': return { items: [] }
+      case 'session/list': return { items: options.running ? [{ sessionId: 's1', running: true }] : [] }
       case 'settings/describe': return { writable: true, hasDocument: true, namespaces }
       case 'speech/catalog': return { selection: { providerId: 'local', language: 'en' }, providers: [{ id: 'local', name: 'Example recognizer', location: 'host-local', languages: ['en'], preparation: { phase: 'ready' } }] }
       case 'permissionPresets/catalog': {
@@ -59,7 +63,7 @@ export function computerDsh(options: { control?: boolean; down?: boolean; slow?:
       case 'pluginManager/listVersions': return { status: 'listed', installed: bundles.find(b => b.name === args.name)?.version, registry, attempts: [{ registry }], versions: [{ version: newer[args.name], tags: ['latest'], prerelease: false, bundle: true }], omitted: 0 }
       case 'pluginManager/setBundleEnabled': { const b = bundles.find(x => x.name === args.name)!; b.enabled = args.enabled; return applied(b.name) }
       case 'pluginManager/removeBundle': return applied(args.name)
-      case 'pluginManager/updateBundle': return { from: bundles.find(b => b.name === args.name)?.version, to: args.version, step: 'install', result: applied(args.name) }
+      case 'pluginManager/updateBundle': { const b = bundles.find(b => b.name === args.name)!, from = b.version; b.version = args.version; return { from, to: args.version, step: 'install', result: options.noHmr ? { changed: true, application: 'restart-required', restartReason: 'no-hmr' } : applied(args.name) } }
       default: throw Object.assign(new Error('unknown method'), { code: 'gateway/bad-request' })
     }
   }
@@ -71,8 +75,9 @@ export function computerDsh(options: { control?: boolean; down?: boolean; slow?:
       if (options.slow && method === 'settings/describe') return { delay: 600000, status: 503 }
       const frame = JSON.parse(request.body ?? '{}'), args = frame?.payload?.args ?? {}
       calls.push({ method, args })
+      if (method === 'pluginManager/updateBundle' && options.lostUpdate && args.name !== VOICE) return { status: 502 }
       if (method === 'speech/catalog' && !bundles.find(b => b.name === VOICE)?.enabled) return { status: 404 }
-      try { return { body: { type: 'server-response', rpcId: frame.rpcId, result: { ok: true, value: answer(method, args) } } } }
+      try { return { delay: method === 'pluginManager/updateBundle' ? options.updateDelay : undefined, body: { type: 'server-response', rpcId: frame.rpcId, result: { ok: true, value: answer(method, args) } } } }
       catch (e) { return { body: { type: 'server-response', rpcId: frame.rpcId, result: { ok: false, error: { code: (e as { code?: string }).code ?? 'gateway/internal', message: String((e as Error).message) } } } } }
     },
   }

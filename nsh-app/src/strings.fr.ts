@@ -115,6 +115,7 @@ export const FR: Strings = {
   dsh: {
     'client/subagent-controls-unverified': 'Les commandes des sous-agents ne sont pas disponibles pour cette version de DSH. Mettez DSH Anywhere à jour.',
     'session/fork-unavailable': 'Cette discussion n’a aucun tour terminé',
+    'session/model-unavailable': 'Ce modèle n’est pas disponible sur votre ordinateur. Choisissez-en un autre.',
     'session/migration-required': 'Ouvrez la discussion d’origine sur l’ordinateur pour terminer la migration avant de créer une branche.',
     'directory-picker/outside-home': 'Le téléphone n’ouvre que les dossiers de votre dossier personnel et de vos espaces de travail.',
     'directory-picker/not-found': 'Ce dossier n’existe plus.', 'directory-picker/not-directory': 'Ce n’est pas un dossier.',

@@ -20,6 +20,7 @@ async function app(pin: (method: string, args: any) => StubResponse, computer: R
   const a = await open('./fixtures/pins/App.tsx', {
     host: { handlers: { 'link.state': paired, ...hostHandlers } },
     network: {
+      'GET http://127.0.0.1:40001/v1/capabilities': { body: { capabilities: { control: true } } },
       [`POST ${ORIGIN}/api/session/list`]: LIST,
       ...computer,
       [`POST ${ORIGIN}/api/workspace/pinSession`]: (req) => { const args = JSON.parse(req.body!).payload.args; asked.push({ method: 'pin', sessionId: args.request.sessionId }); return pin('pin', args) },

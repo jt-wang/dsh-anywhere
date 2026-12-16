@@ -112,7 +112,7 @@ elif name=='xcrun':
 
     def run_ci(self, command, **changes):
         return subprocess.run([sys.executable, str(self.ios/'testflight_ci.py'), command],
-                              env={**self.env, **changes}, capture_output=True, text=True, timeout=20)
+                              env={**self.env, **changes}, capture_output=True, text=True, timeout=60)
 
     def events(self):
         p = self.root/'events'

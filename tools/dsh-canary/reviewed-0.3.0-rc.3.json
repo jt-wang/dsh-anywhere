@@ -1,0 +1,271 @@
+{
+  "schemaVersion": 1,
+  "baseline": "0.3.0-alpha.1",
+  "candidate": "0.3.0-rc.3",
+  "entries": [
+    {
+      "id": 1,
+      "package": "dsh-official-bundles",
+      "area": "bundle-catalog",
+      "contract": "OPTIONAL_BUNDLES",
+      "change": "changed",
+      "before": "621cbf0f5f1b88b6ca640e8b8f10bfd971316ffd18898122a17dbecd7a9f0b87",
+      "after": "afaf4350d750d5811e0b2e5a0698711d2e4f6ce12b96f31f8551c005a34b4b9a",
+      "decision": "accepted",
+      "reason": "CUA bundles (@deepseek-ai/dsh-cua-bundle, @deepseek-ai/dsh-cua-mcp) moved out of optional/experimental into default built-ins. The phone reads the plugin catalog dynamically from DSH and does not hardcode these bundle names."
+    },
+    {
+      "id": 2,
+      "package": "dsh-official-bundles",
+      "area": "bundle-catalog",
+      "contract": "EXPERIMENTAL_BUNDLES",
+      "change": "changed",
+      "before": "771859a042ec73bddb2db975441d965c47cf8f76af69bbaede7a67cd5b991d04",
+      "after": "0d30842749418c55caf542a7cbacf0c62149c14f3955ce07f507bedb9d064e33",
+      "decision": "accepted",
+      "reason": "CUA bundles (@deepseek-ai/dsh-cua-bundle, @deepseek-ai/dsh-cua-mcp) moved out of optional/experimental into default built-ins. The phone reads the plugin catalog dynamically from DSH and does not hardcode these bundle names."
+    },
+    {
+      "id": 3,
+      "package": "dsh-agent-loop",
+      "area": "declarations",
+      "contract": "lib/types/index.d.ts",
+      "change": "changed",
+      "before": "f4fd0976e556972b8121923c646bd67ddeab3550d21fc486604ea6d5a61e6b4c",
+      "after": "a48e21016698560fbaa2b84364cba6d2928104c000397c6ab196d04059db2f7f",
+      "decision": "accepted",
+      "reason": "Relaxes deprecated config field agents from never to ignored unknown (with warning on non-empty values). Unused by the companion or phone; full SessionController canary passes."
+    },
+    {
+      "id": 4,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/access.d.ts",
+      "change": "changed",
+      "before": "9053a298b92d1487c85db127a35311531e39d9bf9669aba024c18919aaf8405a",
+      "after": "67debc3013b5b058719402b832ab05e19b726e96d7004f2571eacdfc180bcf64",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 5,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/application-access.d.ts",
+      "change": "changed",
+      "before": "fe450d05c6115cc2d4ea139c74756a1b65f606abee9abb83ec60d1bac4e75cba",
+      "after": "75908ebcd50fdb156a887ffce40c79322e321c998a23b575ad07d80ac3a24e12",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 6,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/client/ApplicationApproval.d.ts",
+      "change": "changed",
+      "before": "2ca10e9390d04a3b145ff04f70d60823a0d7eac4719b7f699b7413c24d065b31",
+      "after": "66c91863f9948586431f8f301d8b76ab7b06fb4b08b7e66117b2d13176f84ac7",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 7,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/client/PermissionPanel.d.ts",
+      "change": "changed",
+      "before": "78c24fbe04c9c385dd5d794074c493fdcbbbe58eea5bed5dd236f52b87f0ad4a",
+      "after": "6bb3db7e1eb727a5416d283276059c28bae0d11f1f089e80d9cd099a240b836b",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 8,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/client/controller.d.ts",
+      "change": "changed",
+      "before": "b72f853e93fc9df4ef21f2ce17aaba298d25cc907fb12aed4ed855986c2c6fd3",
+      "after": "0f65f6ab315aefc5f2e8d2a228d990bfb0bf9f79a667b50a0ded7ee4445eb323",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 9,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/client/locales.d.ts",
+      "change": "changed",
+      "before": "5a06adc3bfbc79974189fdba879a1b3fd91f514de6f5bfad8414ff6c8f8959ef",
+      "after": "ff72a3a6cd5393e8cea49ac6562bad229f26abcc05f744b1d0abda44f4c7b988",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 10,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/config.d.ts",
+      "change": "changed",
+      "before": "49b4762adcad8b55aca7392eec48e9dad38d008aa460b5ed30425b29644511e0",
+      "after": "4db10fb452b4e613655afbb66c58ec41a8c58ed4db40d972d3e4db407182403e",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 11,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/index.d.ts",
+      "change": "changed",
+      "before": "aa22d221500a866896019c1a67a81ecf0e7cc338f0d40267aaac1786fde83363",
+      "after": "e1b62bc31a09bc2af359d76f8821e56fafc3740796506a6fae10e58a9452aa8f",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 12,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/permission-store.d.ts",
+      "change": "changed",
+      "before": "779a4921fc9cb93303c10f4e9f917d677fba058fcb20453c620fb3ab2412132a",
+      "after": "1310839fd2b0ae48ce648341060d17b045dd53030dbb577bf34f7c93f0a3cd78",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 13,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/session-apps.d.ts",
+      "change": "changed",
+      "before": "00f9764eaf35b8f1196154f4e410937fdc96b04fe846df885e1c1a8cc8e05cbf",
+      "after": "1990add35270c9e6ff491a3cf43139698022de64b3c3cb07eef4211f628a59cc",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 14,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/system-input.d.ts",
+      "change": "changed",
+      "before": "f94a4ca2640de07ef99273410853c0315084da4aafc19874ed7c2adf5b754e28",
+      "after": "dfecaa1f2fed652b8ddfa233f4bfa63c59b46057aed9a8c93e85e32b761bd011",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 15,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/client/ComputerUseSettings.d.ts",
+      "change": "added",
+      "before": null,
+      "after": "098d8ce2e561ee48f30a6cc693e317612f224f7c983bc8fad033db48003001ba",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 16,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/client/FirstUseNotice.d.ts",
+      "change": "added",
+      "before": null,
+      "after": "2e32acd9468de8b92e849a0baf73d293dcd35f52fbc90e8bb763b8060202b87f",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 17,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/first-use.d.ts",
+      "change": "added",
+      "before": null,
+      "after": "e14af996efb895e0f9fece3df072279137f833b3bcf6a807591fad1a771a1437",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 18,
+      "package": "dsh-cua",
+      "area": "declarations",
+      "contract": "lib/types/runtime-group.d.ts",
+      "change": "added",
+      "before": null,
+      "after": "0fc3eddb18b83c4c74333c64c879c359496af0f58e34ab3c5a297537a15e087c",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 19,
+      "package": "dsh-cua",
+      "area": "remote",
+      "contract": "cuaAccess/animationsAvailable",
+      "change": "added",
+      "before": null,
+      "after": "ba1cb72932b633c676c61fc837cb864b9eb032e1ff3198dc4526eeecb7e8f796",
+      "decision": "accepted",
+      "reason": "Desktop Computer Use (CUA) additions: first-use notice, ComputerUseSettings panel, optional approvalTimeoutMs, and virtual-pointer animation toggle (cuaAccess/animationsAvailable). Neither host/src nor nsh-app/src calls cuaAccess/* or imports dsh-cua client UI."
+    },
+    {
+      "id": 20,
+      "package": "dsh-user-questions",
+      "area": "declarations",
+      "contract": "lib/types/index.d.ts",
+      "change": "changed",
+      "before": "8155c8d7093b77400b5ea719d9cd5beaad4d5e3296a96f8d250d435f8d907d56",
+      "after": "be20f0f2dcee4f5f4c454a8d1568ce36654c51e121e20ab4b227ed8b94eb0262",
+      "decision": "accepted",
+      "reason": "Adds optional blocking-question deadline tracking (QuestionTimeoutId, userQuestions/holdTimeout, userQuestions/watchTimeout). Existing user-questions/request event and answer() contract used by host/src/question-bridge.ts and nsh-app/src/asks.tsx are unchanged and verified by canary."
+    },
+    {
+      "id": 21,
+      "package": "dsh-user-questions",
+      "area": "declarations",
+      "contract": "lib/types/types.d.ts",
+      "change": "changed",
+      "before": "5079deeb1581988fdf24bbb0129ddaf82d688c00717c2e15e4953f3e54e9ef10",
+      "after": "d012d7673fbac95fda21a93a6fa8d67d8ba6be5b904512a5bf7841e87adfeddd",
+      "decision": "accepted",
+      "reason": "Adds optional blocking-question deadline tracking (QuestionTimeoutId, userQuestions/holdTimeout, userQuestions/watchTimeout). Existing user-questions/request event and answer() contract used by host/src/question-bridge.ts and nsh-app/src/asks.tsx are unchanged and verified by canary."
+    },
+    {
+      "id": 22,
+      "package": "dsh-user-questions",
+      "area": "declarations",
+      "contract": "lib/types/question-deadline.d.ts",
+      "change": "added",
+      "before": null,
+      "after": "3b4bda3b5dffac5c8e58f5e97b6c6f96d24f640384c080ba7272322b2b0e53da",
+      "decision": "accepted",
+      "reason": "Adds optional blocking-question deadline tracking (QuestionTimeoutId, userQuestions/holdTimeout, userQuestions/watchTimeout). Existing user-questions/request event and answer() contract used by host/src/question-bridge.ts and nsh-app/src/asks.tsx are unchanged and verified by canary."
+    },
+    {
+      "id": 23,
+      "package": "dsh-user-questions",
+      "area": "remote",
+      "contract": "userQuestions/holdTimeout",
+      "change": "added",
+      "before": null,
+      "after": "81669bea8a54dabe65f3d974bafe0ec4a0722cdea84b3885c164d5ab709692db",
+      "decision": "accepted",
+      "reason": "Adds optional blocking-question deadline tracking (QuestionTimeoutId, userQuestions/holdTimeout, userQuestions/watchTimeout). Existing user-questions/request event and answer() contract used by host/src/question-bridge.ts and nsh-app/src/asks.tsx are unchanged and verified by canary."
+    },
+    {
+      "id": 24,
+      "package": "dsh-user-questions",
+      "area": "remote",
+      "contract": "userQuestions/watchTimeout",
+      "change": "added",
+      "before": null,
+      "after": "1d964ddd28b38bc1b5bd7a541f79911041be61dc4f918d3271911af407d5e244",
+      "decision": "accepted",
+      "reason": "Adds optional blocking-question deadline tracking (QuestionTimeoutId, userQuestions/holdTimeout, userQuestions/watchTimeout). Existing user-questions/request event and answer() contract used by host/src/question-bridge.ts and nsh-app/src/asks.tsx are unchanged and verified by canary."
+    }
+  ]
+}

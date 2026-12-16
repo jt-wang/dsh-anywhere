@@ -3,7 +3,7 @@
 // group with what it is set to, each opening a page of native controls. Read automatically from one store
 // (computer-settings.ts); every change goes through DSH's own calls and is read back. At the bottom, the danger zone:
 // what disconnects every phone, each behind two confirmations (danger.tsx). A phone that may only read sees no controls.
-import { cleanup, effect, locale, Scroll, signal, Text, View, type JSX } from 'nsh'
+import { cleanup, computed, effect, locale, Scroll, signal, Text, View, type JSX } from 'nsh'
 import { Input, NumberInput, Switch } from 'nsh/base'
 import { language } from './strings.ts'
 import { chooseAction, haptic, Icon, type IconName } from './ui.tsx'
@@ -12,16 +12,21 @@ import { fill, reasonOf, pluginStrings } from './plugins-strings.ts'
 import { computerStrings, DSH_LANGUAGES, type ComputerWords } from './computer-settings-strings.ts'
 import { settingsStatusStrings } from './settings-status-strings.ts'
 import { BUILT_IN, current, GENERAL, nsOf, pluginForms, SELF, SELF_ACTIONS_FROM, selfActionsSafe, updateTarget, valueAt, type ComputerStore, type FieldSpec, type VersionList } from './computer-settings.ts'
+import { CompanionUpdate, enableAuto, needsUpdate, type UpdateOptions } from './companion-update.tsx'
+import { updateWords } from './companion-update-strings.ts'
+import { REQUIRED_COMPANION } from './required-companion.ts'
+import { newer } from './updates.ts'
 import { settingFields, type Json, type SettingsNamespace } from './desktop-settings.ts'
 import { outcomeOf, type Change } from './plugins.ts'
 import { PluginsPage } from './plugins.tsx'
+import { pluginControl, pluginUpdates } from './plugin-updates.ts'
 import { ProviderSettings } from './provider-settings.tsx'
 import { HostSettings } from './host-settings.tsx'
 import { WorkspaceSettings } from './workspace-settings.tsx'
 import { SpeechSettings } from './speech-settings.tsx'
 import { CapabilitySettings } from './capability-settings.tsx'
 import type { Dsh } from './dsh.ts'
-import { connection } from './state.ts'
+import { connection, control, dsh } from './state.ts'
 
 const lang = () => (language() === 'system' ? locale() : language())
 const W = () => computerStrings(lang())
@@ -44,7 +49,7 @@ function Group(props: { children?: JSX.Element | JSX.Element[] }) { return <View
 function Line(props: { first?: boolean; children?: JSX.Element | JSX.Element[] }) { return <View class={`px-[14px] py-[11px] gap-[2px] ${props.first ? '' : 'border-t border-border'}`}>{props.children}</View> }
 
 /** One group on the list: its icon, its name, what it is set to; opens its page. */
-function GroupRow(props: { id: string; icon: IconName; title: string; sub: () => string; first?: boolean; onPress: () => void }) {
+function GroupRow(props: { id: string; icon: IconName; title: string; sub: () => string; dot?: () => boolean; first?: boolean; onPress: () => void }) {
   return (
     <View role="button" testID={`computer-${props.id}`} accessibilityLabel={`${props.title}, ${props.sub()}`} onPress={props.onPress}
       class={`flex-row items-center gap-3 pl-[14px] pr-[10px] py-[10px] active:bg-secondary ${props.first ? '' : 'border-t border-border'}`}>
@@ -53,6 +58,7 @@ function GroupRow(props: { id: string; icon: IconName; title: string; sub: () =>
         <Text class="text-foreground text-[15px]">{props.title}</Text>
         <Text testID={`computer-${props.id}-sub`} class="text-muted-foreground text-[13px] leading-[18px] line-clamp-1">{props.sub()}</Text>
       </View>
+      <If when={props.dot?.()}><View testID={`computer-${props.id}-update-dot`} class="w-2 h-2 rounded-full bg-foreground" /></If>
       <Icon name="chevronRight" size={18} class="tint-muted-foreground" />
     </View>
   )
@@ -335,7 +341,7 @@ export function ComputerSettingsPage(props: { store: ComputerStore; onOpen: (id:
         </Group>
         <Label text={W().sectionPlugins} />
         <Group>
-          <GroupRow id="plugins" icon="puzzle" first title={W().plugins} sub={() => s.bundles().kind === 'ready' ? fill(W().pluginsSub, { on: String(listed().filter(b => b.enabled).length), all: String(listed().length) }) : W().loading.replace(/…$/, '')} onPress={() => props.onOpen('plugins')} />
+          <GroupRow id="plugins" icon="puzzle" first title={W().plugins} dot={() => s.control() && pluginControl(s.client()) && pluginUpdates(s.client()).count() > 0} sub={() => s.bundles().kind === 'ready' ? fill(W().pluginsSub, { on: String(listed().filter(b => b.enabled).length), all: String(listed().length) }) : W().loading.replace(/…$/, '')} onPress={() => props.onOpen('plugins')} />
           <If when={!absent(...BUILT_IN.subagent)}><GroupRow id="subagent" icon="layers" title={W().subagent} sub={() => fill(W().subagentSub, { depth: String(n(BUILT_IN.subagent[0]!)), count: String(n(BUILT_IN.subagent[1]!)) })} onPress={() => props.onOpen('subagent')} /></If>
           <GroupRow id="web" icon="globe" title={W().web} sub={() => W().webSub} onPress={() => props.onOpen('web')} />
           <If when={!absent(...BUILT_IN.loop)}><GroupRow id="loop" icon="repeat" title={W().loop} sub={() => fill(W().loopSub, { n: String(n(BUILT_IN.loop[0]!)) })} onPress={() => props.onOpen('loop')} /></If>
@@ -344,9 +350,9 @@ export function ComputerSettingsPage(props: { store: ComputerStore; onOpen: (id:
           <GroupRow id="voice" icon="mic" title={W().voice} sub={() => W().voiceSub} onPress={() => props.onOpen('voice')} />
           <If when={forms().length}><GroupRow id="other" icon="sliders" title={W().other} sub={() => forms().map(f => words(f.ns)).join(', ')} onPress={() => props.onOpen('other')} /></If>
         </Group>
-        <SelfSection store={s} />
-        <If when={s.control()}><DangerZone store={s} /></If>
       </If>
+      <SelfSection store={s} />
+      <If when={ready() && s.control()}><DangerZone store={s} /></If>
     </Scroll>
   )
 }
@@ -355,61 +361,32 @@ export function ComputerSettingsPage(props: { store: ComputerStore; onOpen: (id:
 const selfOf = (s: ComputerStore) => { const b = s.bundles(); return b.kind === 'ready' ? b.value.find(x => x.name === SELF) : undefined }
 const Note = (p: { id: string; text: string }) => <If when={p.text}><View class="px-2 pt-2"><Text testID={p.id} class="text-foreground text-[13px] leading-[18px]">{p.text}</Text></View></If>
 
-/** The DSH Anywhere group: its version and, when DSH lists a newer stable, compatible release from the registry it came
- * from, the update. Updating only interrupts phones for a moment (they reconnect once the new version runs, and DSH keeps
- * or reinstalls the old one if it can't), so it asks once, as a plugin update does, and is not in the danger zone. */
-export function SelfSection(props: { store: ComputerStore }) {
-  const s = props.store, self = () => selfOf(s)
-  const target = signal<{ version: string; registry?: unknown } | undefined>(undefined)
-  const note = signal(''), working = signal(false)
-  let alive = true
-  cleanup(() => { alive = false })
+/** The phone's required update comes first; a later compatible release is a manual choice. */
+export function SelfSection(props: UpdateOptions & { store: ComputerStore }) {
+  const s = props.store, self = () => selfOf(s), pin = props.pin ?? REQUIRED_COMPANION
+  const status = () => needsUpdate(pin), version = computed(() => status().from || s.info()?.companionVersion || self()?.version || '')
+  const required = () => newer(pin.version, version()), latest = signal('')
   effect(() => {
-    const b = self()
-    if (!b?.version || b.update !== 'registry' || !s.control()) return
-    s.client().rpc<VersionList>('pluginManager/listVersions', { name: SELF }).then(l => {
-      const v = updateTarget(l); if (alive) target.set(v ? { version: v, registry: l.registry } : undefined)
+    const from = version(); let alive = true; cleanup(() => { alive = false })
+    latest.set('')
+    if (!from || required() || self()?.update !== 'registry' || !s.control() || control() !== true) return
+    s.client().rpc<VersionList>('pluginManager/listVersions', { name: SELF }).then(list => {
+      const v = updateTarget(list); if (alive && v && newer(v, from)) latest.set(v)
     }, () => {})
   })
-  const update = async () => {
-    const w = W(), b = self(), t = target(); if (!b || !t || working()) return
-    const yes = await chooseAction({ title: fill(w.updateRow, { version: t.version }), message: fill(w.updateBody, { from: b.version ?? '', to: t.version }), actions: [{ id: 'yes', label: w.updateAction }, { id: 'no', label: pluginStrings(lang()).cancel }] })
-    if (yes !== 'yes' || !alive) return
-    working.set(true); note.set(w.working)
-    let failed: string | undefined
-    try {
-      const r = await s.client().rpc<{ result: Change }>('pluginManager/updateBundle', { name: SELF, version: t.version, ...(t.registry ? { options: { registry: t.registry } } : {}) })
-      const o = outcomeOf(r.result); if (o.kind === 'failed') failed = o.code
-    } catch { /* DSH Anywhere restarts while it answers: no answer is the expected end */ }
-    if (!alive) return
-    working.set(false)
-    note.set(failed ? `${w.selfFailed} ${reasonOf(pluginStrings(lang()), failed) ?? ''}`.trim() : w.updateDone)
-  }
-  return <If when={self()}>
+  return <If when={version()}>
     <Label text={W().sectionSelf} />
     <View testID="computer-self"><Group>
       <Line first><View class="flex-row items-center gap-3">
         <Text class="flex-1 text-foreground text-[15px]">{W().selfVersion}</Text>
-        <Text testID="computer-self-version" class="text-muted-foreground text-[15px]">{self()?.version ?? ''}</Text>
+        <Text testID="computer-self-version" class="text-muted-foreground text-[15px]">{required() ? `${version()} → ${pin.version}` : version()}</Text>
       </View></Line>
-      <If when={target() && !selfActionsSafe(self()?.version)}>
-        <View testID="computer-self-update-on-computer" class="px-[14px] py-[11px] gap-[3px] border-t border-border">
-          <Text class="text-foreground text-[15px] font-medium">{fill(W().updateNew, { version: target()?.version ?? '' })}</Text>
-          <Text class="text-muted-foreground text-[13px] leading-[18px]">{W().updateOnComputer}</Text>
-        </View>
+      <If when={required() || latest()}>
+        <Line><If when={latest()}><Text class="text-foreground text-[15px]">{fill(W().updateNew, { version: latest() })}</Text></If>
+          <CompanionUpdate pin={pin} info={{ ...s.info(), ...dsh().computerInfo(), companionVersion: version() }} registryVersion={required() ? undefined : latest()} pollMs={props.pollMs} timeoutMs={props.timeoutMs} /></Line>
       </If>
-      <If when={target() && selfActionsSafe(self()?.version)}>
-        <View role="button" testID="computer-self-update" accessibilityLabel={fill(W().updateNew, { version: target()?.version ?? '' })} accessibilityState={{ disabled: working() }} onPress={() => void update()}
-          class={`px-[14px] py-[11px] gap-[3px] border-t border-border ${working() ? 'opacity-50' : 'active:bg-secondary'}`}>
-          <View class="flex-row items-center gap-3">
-            <Text class="flex-1 text-foreground text-[15px] font-medium">{fill(W().updateNew, { version: target()?.version ?? '' })}</Text>
-            <Icon name="chevronRight" size={18} class="tint-muted-foreground" />
-          </View>
-          <Text class="text-muted-foreground text-[13px] leading-[18px]">{W().updateHint}</Text>
-        </View>
-      </If>
+      <Line><View class="flex-row items-center gap-3"><Text class="flex-1 text-foreground text-[15px]">{updateWords().auto}</Text><Switch testID="computer-auto-update" accessibilityLabel={updateWords().auto} checked={status().autoEnabled} onChange={e => enableAuto(e.checked)} {...SWITCH} /></View></Line>
     </Group></View>
-    <Note id="self-note" text={note()} />
   </If>
 }
 

@@ -4,9 +4,12 @@
 // up and {type:'item'|'error'|'end', streamId, value|error} down. A reopened follow starts with a fresh snapshot.
 // NSH's WebSocket cannot set headers, so the socket carries the device key in the query (the proxy strips it).
 // The phone's link to the computer can die without a word (a tunnel kept while the app was away): a socket that does
-// not open within `connectMs` and a call not answered within `rpcMs` count as failures, and after two failures in a
-// row the shell is asked to rebuild the link (`onStuck`) before the next try.
+// not open within `connectMs` and a call or a /v1 read not answered within `rpcMs` count as failures, and after two
+// failures in a row the shell is asked to rebuild the link (`onStuck`) before the next try. A rebuilt link can die the
+// same way (the app went away again while the computer was still out of reach), so while the failures go on it is
+// rebuilt again, at most once every `rebuildMs`.
 import { diagnostics } from './diagnostics.ts'
+import { signal } from 'nsh'
 
 export interface SocketLike {
   onopen: (() => void) | null
@@ -18,6 +21,8 @@ export interface SocketLike {
   close(): void
 }
 export class DshError extends Error { constructor(public code: string, message: string) { super(message) } }
+/** A refusal in a complete RPC answer, as distinct from losing the answer during a write. */
+export class DshRefusal extends DshError {}
 export type ConnectionState = 'connecting' | 'online' | 'offline'
 
 const diagnosticOutcome = (e: unknown) => e instanceof DshError ? e.code === 'timeout' ? 'timeout' : e.code === 'unauthorized' ? 'unauthorized' : e.code.startsWith('http/') ? 'http_error' : e.code === 'network' ? 'network_error' : 'rpc_error' : 'network_error'
@@ -46,25 +51,36 @@ let counter = 0
 const nextId = () => `${Date.now().toString(36)}-${(counter++).toString(36)}`
 
 export class Dsh {
+  readonly computerInfo = signal<Awaited<ReturnType<Dsh['computer']>> | undefined>(undefined)
   private socket: SocketLike | undefined
   private streams = new Map<string, Stream>()
   private retry: ReturnType<typeof setTimeout> | undefined
   private closed = false
   private attempt = 0
   private failures = 0
+  private rebuiltAt = -Infinity
   private connecting: ReturnType<typeof setTimeout> | undefined
   onState: (s: ConnectionState) => void = () => {}
+  onControl: (allowed: boolean) => void = () => {}
   /** When the next try is; undefined while one is under way, or when none is coming (`hold`). */
   onRetryAt: (at: number | undefined) => void = () => {}
   private held = false
   private foreground = true
   private retryEnabled = true
 
-  constructor(public origin: string, private readonly key: string, private readonly io: { fetch?: typeof fetch; socket?: (url: string) => SocketLike; retryMs?: number; connectMs?: number; rpcMs?: number; onStuck?: () => unknown } = {}) {}
+  constructor(public origin: string, private readonly key: string, private readonly io: { fetch?: typeof fetch; socket?: (url: string) => SocketLike; retryMs?: number; connectMs?: number; rpcMs?: number; rebuildMs?: number; now?: () => number; onStuck?: () => unknown } = {}) {}
 
-  /** Two failures in a row: the link itself may be dead, so the shell rebuilds it (once until something works). */
-  private failed() { if (this.retryEnabled && ++this.failures === 2) Promise.resolve(this.io.onStuck?.()).catch(() => {}) }
-  private worked() { this.failures = 0 }
+  /** Two failures in a row: the link itself may be dead, so the shell rebuilds it. A rebuilt link gets time for a whole
+   * try (two of them by default) before two more failures rebuild it again: the calls its rebuilding cut short fail
+   * at once and must not take the new link down with them. A clock set back does not hold the next rebuild off. */
+  private failed() {
+    if (!this.retryEnabled || ++this.failures < 2) return
+    const now = (this.io.now ?? Date.now)(), since = now - this.rebuiltAt
+    if (since >= 0 && since < (this.io.rebuildMs ?? Math.max(60_000, 2 * (this.io.connectMs ?? 10_000)))) return
+    this.rebuiltAt = now; this.failures = 0
+    Promise.resolve(this.io.onStuck?.()).catch(() => {})
+  }
+  private worked() { this.failures = 0; this.rebuiltAt = -Infinity }
 
   async rpc<T = any>(method: string, args: Record<string, unknown>): Promise<T> { return this.call<T>(`${this.origin}/api/${method}`, method, args) }
 
@@ -73,25 +89,36 @@ export class Dsh {
 
   /** The computer as the companion describes it (host/src/server.ts GET /v1/capabilities): its name (`computerName`,
    * else the companion's configured `hostName`), the companion's and DSH's versions, and whether the companion has the
-   * Progress page's calls (`capabilities.progress`; an older companion leaves it out), and whether this phone may change the
+   * Progress and Dodo calls (`capabilities.progress` and `capabilities.dodo`; older companions omit them), and whether this phone may change the
    * computer (`capabilities.control`: false for a phone that may only read chats; an older companion leaves it out). */
-  async computer(): Promise<{ name: string; companionVersion: string; release: string; dshVersion: string; progress: boolean; presented?: true; control?: boolean }> {
-    const finish = diagnostics.request('capabilities')
+  async computer(): Promise<{ name: string; companionVersion: string; release: string; dshVersion: string; progress: boolean; dodo: boolean; dodoSettings?: boolean; presented?: true; selfUpdate?: true; control?: boolean }> {
+    const v = await this.getV1<Record<string, unknown>>('capabilities')
+    const text = (x: unknown) => (typeof x === 'string' ? x : '')
+    const caps = v.capabilities && typeof v.capabilities === 'object' ? v.capabilities as Record<string, unknown> : {}
+    this.onControl(caps.control !== false)
+    const info = { name: text(v.computerName) || text(v.hostName), companionVersion: text(v.hostVersion), release: text(v.release), dshVersion: text(v.upstreamVersion), progress: caps.progress === true, dodo: caps.dodo === true, ...(caps.dodoSettings === true ? { dodoSettings: true } : {}), ...(caps.presented === true ? { presented: true as const } : {}), ...(caps.selfUpdate === true ? { selfUpdate: true as const } : {}), ...(typeof caps.control === 'boolean' ? { control: caps.control } : {}) }
+    this.computerInfo.set(info)
+    return info
+  }
+
+  async getV1<T>(path: string): Promise<T> {
+    const finish = diagnostics.request(path.split('?')[0]!)
     let outcome = 'network_error', status: number | undefined, bytes: number | undefined
     try {
       let timer: ReturnType<typeof setTimeout> | undefined
       const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new DshError('timeout', 'The computer did not answer')), this.io.rpcMs ?? 20_000) })
       let res: Response
-      try { res = await Promise.race([(this.io.fetch ?? fetch)(`${this.origin.replace(/\/dsh\/?$/, '')}/v1/capabilities`, { method: 'GET', headers: { authorization: `Bearer ${this.key}` } } as RequestInit), timeout]) }
-      catch (e) { throw e instanceof DshError ? e : new DshError('network', 'Can’t reach your computer') } finally { clearTimeout(timer) }
+      // These reads count for the link as DSH's calls do: until the computer has described itself (a cold start, a
+      // new link) the app makes no other call, and a phone that may only read never does.
+      try { res = await Promise.race([(this.io.fetch ?? fetch)(`${this.origin.replace(/\/dsh\/?$/, '')}/v1/${path}`, { method: 'GET', headers: { authorization: `Bearer ${this.key}` } } as RequestInit), timeout]) }
+      catch (e) { this.failed(); throw e instanceof DshError ? e : new DshError('network', 'Can’t reach your computer') } finally { clearTimeout(timer) }
+      this.worked()
       status = res.status; if (diagnostics.accepts('network')) bytes = contentLength(res)
       if (res.status === 401) throw new DshError('unauthorized', 'The computer did not accept this phone')
       if (!res.ok) throw new DshError(`http/${res.status}`, `HTTP ${res.status}`)
-      const v = (await res.json()) as Record<string, unknown>
-      const text = (x: unknown) => (typeof x === 'string' ? x : '')
-      const caps = v.capabilities && typeof v.capabilities === 'object' ? v.capabilities as Record<string, unknown> : {}
+      const v = await res.json() as T
       outcome = 'ok'
-      return { name: text(v.computerName) || text(v.hostName), companionVersion: text(v.hostVersion), release: text(v.release), dshVersion: text(v.upstreamVersion), progress: caps.progress === true, ...(caps.presented === true ? { presented: true as const } : {}), ...(typeof caps.control === 'boolean' ? { control: caps.control } : {}) }
+      return v
     } catch (e) { outcome = diagnosticOutcome(e); throw e } finally { finish(outcome, status, bytes) }
   }
 
@@ -121,7 +148,7 @@ export class Dsh {
       const body = await Promise.race([/^\s*multipart\//i.test(res.headers?.get?.('content-type') ?? '') ? withBytes(res) : res.json(), timeout])
       const result = body?.result
       if (result?.ok === true) { outcome = 'ok'; return result.value as T }
-      throw new DshError(result?.error?.code ?? 'unknown', result?.error?.message ?? '')
+      throw new DshRefusal(result?.error?.code ?? 'unknown', result?.error?.message ?? '')
     } catch (e) { outcome = diagnosticOutcome(e); throw e } finally { clearTimeout(timer); finish(outcome, status, bytes) }
   }
 

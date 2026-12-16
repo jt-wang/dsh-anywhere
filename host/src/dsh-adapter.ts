@@ -9,7 +9,7 @@ import { createWorkspaceSource, workspacePathKey } from './workspace-source.ts';
 import type { WorkspaceSource } from './workspace-source.ts';
 import { HostError } from './errors.ts';
 import { presentUserText } from './message-presentation.ts';
-import type { ChatMessage, FileUploadReservation, HostAdapter, HostSession, HostSnapshot, Preset, WorkspaceConfig } from './types.ts';
+import type { Check, ChatMessage, FileUploadReservation, HostAdapter, HostSession, HostSnapshot, Preset, WorkspaceConfig } from './types.ts';
 
 import type { NotificationEvidence, NotificationSource, NotificationSources } from './notifications.ts';
 import { isCompatibleDshVersion } from './compatibility.ts';
@@ -50,17 +50,28 @@ export interface DshSessionController {
   list(request: Record<string, never>, signal: AbortSignal): Promise<{ readonly items: readonly DshSessionSummary[] }>;
   follow(request: { address: { kind: 'session'; sessionId: string }; assistantStream: true; maxMessages: number }, signal: AbortSignal): AsyncIterable<unknown>;
   /** Cold-safe rc.2 backward page, pinned to the corresponding follow cursor. */
-  page(request: { address: { kind: 'session'; sessionId: string }; throughSeq: number; beforeSeq: number; maxMessages: number }, signal: AbortSignal): Promise<unknown>;
+  page(request: { address: { kind: 'session'; sessionId: string }; throughSeq?: number; beforeSeq?: number; maxMessages: number }, signal: AbortSignal): Promise<unknown>;
   projections(request: { sessionId: string }, signal: AbortSignal): Promise<unknown>;
-  create(request: ({ cwd: string; workspaceId?: never } | { workspaceId: string; cwd?: never }) & { sessionId: string; agentPreset?: string }): Promise<{ sessionId: string }>;
+  create(request: ({ cwd: string; workspaceId?: never } | { workspaceId: string; cwd?: never }) & { sessionId: string; agentPreset?: string }): Promise<{ sessionId: string; agentPreset?: string }>;
   prompt(request: { requestId: string; sessionId: string; mode: 'queue' | 'steer'; content: readonly ({ type: 'text'; text: string } | { type: 'image'; mediaType: ImageMime; data: string; name?: string } | { type: 'file'; receiptId: string })[] }, signal: AbortSignal): Promise<unknown>;
   resolveAgent?(sessionId: string): Promise<{ agent: unknown } | { error: unknown }>;
   rename?(request: { sessionId: string; title: string }): Promise<unknown>;
   updateQueue?(request: { sessionId: string; itemId: string; action: { kind: 'remove' | 'steer' } }): Promise<unknown>;
-  modelCatalog?(): Promise<{ default: ModelSelection; groups: readonly { id: string; models: readonly { id: string; name: string; reasoning?: { efforts: readonly { id: string; name: string }[] } }[] }[] }>;
+  modelCatalog?(): Promise<{ default: ModelSelection; groups: readonly { id: string; name: string; models: readonly { id: string; name: string; reasoning?: { efforts: readonly { id: string; name: string }[] } }[] }[] }>;
   selectModel?(request: ModelSelection & { sessionId: string }): Promise<unknown>;
   attachment?(request: { sessionId: string; attachmentId: string }): Promise<{ attachment: { attachmentId: string; mediaType: ImageMime; bytes: number; name?: string }; data: string }>;
   cancel(request: { sessionId: string }): unknown;
+}
+/** The raw SDK has no concept of mobile grants. Keep its write admission here. */
+export function sessionWrites(c: Pick<DshSessionController, 'create' | 'prompt' | 'rename' | 'selectModel' | 'cancel' | 'updateQueue'>) {
+  return {
+    create(check: Check, ...args: Parameters<typeof c.create>) { check(); return c.create(...args); },
+    prompt(check: Check, ...args: Parameters<typeof c.prompt>) { check(); return c.prompt(...args); },
+    cancel(check: Check, ...args: Parameters<typeof c.cancel>) { check(); return c.cancel(...args); },
+    rename: c.rename && ((check: Check, ...args: Parameters<typeof c.rename>) => { check(); return c.rename!(...args); }),
+    selectModel: c.selectModel && ((check: Check, ...args: Parameters<typeof c.selectModel>) => { check(); return c.selectModel!(...args); }),
+    updateQueue: c.updateQueue && ((check: Check, ...args: Parameters<typeof c.updateQueue>) => { check(); return c.updateQueue!(...args); }),
+  };
 }
 export interface DshAgentPresets {
   remoteExportList(): Promise<{ readonly presets: readonly { id: string; name?: string; broken?: string }[] }>;
@@ -77,9 +88,11 @@ export interface DshAdapterOptions {
   /** Explicit operator-declared version, NOT automatically discovered or inferred from method names. */
   dshVersion: string;
   sessionController: DshSessionController;
+  /** Optional model catalog fallback for DSH 0.3.0+ (modelController.catalog()). */
+  modelCatalog?: () => DshSessionController['modelCatalog'];
   agentPresets?: DshAgentPresets;
   questionBridge?: QuestionBridge;
-  answerContinued?: (sessionId: string, callId: string, answer: import('./phone.ts').QuestionAnswer) => Promise<boolean>;
+  answerContinued?: import('./dodo-tools.ts').Answer;
   modelInfo?: (provider: string, model: string, signal: AbortSignal) => Promise<{ inputModalities?: readonly string[] }>;
   fileUploads?: { resolve?(agent: unknown, receiptId: string): unknown; uploadStream(input: { sessionId: string; data: AsyncIterable<Uint8Array>; signal?: AbortSignal; name?: string }): Promise<{ receiptId: string; file: { attachmentId: string; name: string; bytes: number } }> };
   attachments?: { readImage?(ref: { attachmentId: string; mediaType: ImageMime; bytes: number; width: number; height: number; name?: string }, signal?: AbortSignal): Promise<{ data: Uint8Array }>; validateImage(input: { data: Uint8Array; mediaType: ImageMime; name?: string }): Promise<void>; readFileStream?(ref: { attachmentId: string; name: string; bytes: number }, signal?: AbortSignal): AsyncIterable<Uint8Array> };
@@ -513,7 +526,8 @@ export async function createDshAdapter(options: DshAdapterOptions): Promise<DshA
 
 export class DshAdapter implements HostAdapter {
   readonly upstreamVersion: string;
-  private readonly options: DshAdapterOptions;
+  private readonly options: Omit<DshAdapterOptions, 'sessionController'> & { sessionController: Omit<DshSessionController, keyof ReturnType<typeof sessionWrites>> };
+  private readonly writes: ReturnType<typeof sessionWrites>;
   private readonly source: WorkspaceSource;
   private readonly lifetime = new AbortController();
   private readonly history = new Map<string, HistoryCacheEntry>();
@@ -566,6 +580,7 @@ export class DshAdapter implements HostAdapter {
   }
   constructor(options: DshAdapterOptions, source: WorkspaceSource) {
     this.options = options; this.source = source; this.upstreamVersion = options.dshVersion;
+    this.writes = sessionWrites(options.sessionController);
     this.disposeHistory = options.events?.subscribeDisposed?.(id => { this.lifecycles.delete(id); this.evictHistory(id); const flight = this.historyFlights.get(id); if (flight) this.detachHistory(id, flight); const opening = this.openingFlights.get(id); if (opening) this.detachOpening(id, opening); });
   }
   notifications(): NotificationSources | undefined {
@@ -1011,7 +1026,7 @@ export class DshAdapter implements HostAdapter {
     } catch (error) { if (!active.aborted) throw error; }
     finally { unsubscribe?.(); wake = () => {}; queue = []; scope.end(); }
   }
-  async createSession(input: { workspaceId: string; presetId?: string; requestId: string }, signal: AbortSignal, expectedWorkspaceId: string): Promise<{ sessionId: string }> {
+  async createSession(input: { workspaceId: string; presetId?: string; requestId: string }, signal: AbortSignal, expectedWorkspaceId: string, check: Check): Promise<{ sessionId: string }> {
     const scope = this.scope(signal), active = scope.signal;
     try {
       active.throwIfAborted();
@@ -1031,7 +1046,7 @@ export class DshAdapter implements HostAdapter {
       // rc.2 attaches a new session to the sidebar ONLY on its workspaceId lane.
       // Explicit mobile IDs are not DSH IDs and must retain the legacy cwd lane.
       const target = this.source.kind === 'dsh-registry' ? { workspaceId: workspace.id } : { cwd: workspace.path };
-      return this.options.sessionController.create({ ...target, sessionId: `session-${input.requestId.toLowerCase()}`, ...(input.presetId !== undefined ? { agentPreset: input.presetId } : {}) });
+      return this.writes.create(check, { ...target, sessionId: `session-${input.requestId.toLowerCase()}`, ...(input.presetId !== undefined ? { agentPreset: input.presetId } : {}) });
     } finally { scope.end(); }
   }
   private phoneSnapshot(transcript: Transcript): HostSnapshot {
@@ -1051,15 +1066,19 @@ export class DshAdapter implements HostAdapter {
     snapshot.session.waitingForAnswer = (snapshot.pendingQuestions?.length ?? 0) > 0;
     return snapshot;
   }
+  private modelCatalogFn(): DshSessionController['modelCatalog'] {
+    const c = this.options.sessionController;
+    return c.modelCatalog ? () => c.modelCatalog!() : this.options.modelCatalog?.();
+  }
   phoneCapabilities() {
     const c = this.options.sessionController;
-    return { steer: true, queue: !!c.updateQueue, rename: !!c.rename, models: !!c.modelCatalog && !!c.selectModel, questions: !!this.options.questionBridge && !!this.options.answerContinued, questionSkip: !!this.options.questionBridge && !!this.options.answerContinued, fileDownload: !!this.options.attachments?.readFileStream, attachments: !!this.options.fileUploads && !!this.options.attachments && !!c.attachment };
+    return { steer: true, queue: !!this.writes.updateQueue, rename: !!this.writes.rename, models: !!this.modelCatalogFn() && !!this.writes.selectModel, questions: !!this.options.questionBridge && !!this.options.answerContinued, questionSkip: !!this.options.questionBridge && !!this.options.answerContinued, fileDownload: !!this.options.attachments?.readFileStream, attachments: !!this.options.fileUploads && !!this.options.attachments && !!c.attachment };
   }
   async models(signal: AbortSignal): Promise<ModelCatalog> {
-    const scope = this.scope(signal), active = scope.signal, c = this.options.sessionController;
+    const scope = this.scope(signal), active = scope.signal, catalogFn = this.modelCatalogFn();
     try {
-      if (!c.modelCatalog) throw new HostError('unavailable');
-      const catalog = await c.modelCatalog(); active.throwIfAborted();
+      if (!catalogFn) throw new HostError('unavailable');
+      const catalog = await catalogFn(); active.throwIfAborted();
       const items: ModelCatalog['items'] = [];
       for (const group of catalog.groups) for (const model of group.models) {
         if (items.length >= 1000) throw new HostError('payload_too_large');
@@ -1070,28 +1089,28 @@ export class DshAdapter implements HostAdapter {
       return { items, default: catalog.default };
     } finally { scope.end(); }
   }
-  async mutateSession(sessionId: string, mutation: SessionMutation, signal: AbortSignal, expectedWorkspaceId: string): Promise<void> {
-    const scope = this.scope(signal), active = scope.signal, c = this.options.sessionController;
+  async mutateSession(sessionId: string, mutation: SessionMutation, signal: AbortSignal, expectedWorkspaceId: string, authorize: Check): Promise<void> {
+    const scope = this.scope(signal), active = scope.signal, c = this.writes;
     try {
       const { view } = await this.permitted(sessionId, active, expectedWorkspaceId);
-      active.throwIfAborted(); this.checkCurrent(view, sessionId);
+      const check: Check = () => { active.throwIfAborted(); this.checkCurrent(view, sessionId); authorize(); };
       try {
         switch (mutation.kind) {
-          case 'queue': if (!c.updateQueue) throw new HostError('unavailable'); await c.updateQueue({ sessionId, itemId: mutation.itemId, action: { kind: mutation.action } }); break;
-          case 'rename': if (!c.rename) throw new HostError('unavailable'); await c.rename({ sessionId, title: mutation.title }); break;
+          case 'queue': if (!c.updateQueue) throw new HostError('unavailable'); await c.updateQueue(check, { sessionId, itemId: mutation.itemId, action: { kind: mutation.action } }); break;
+          case 'rename': if (!c.rename) throw new HostError('unavailable'); await c.rename(check, { sessionId, title: mutation.title }); break;
           case 'model': {
             if (!c.selectModel) throw new HostError('unavailable');
             const catalog = await this.models(active), model = catalog.items.find(m => m.id === mutation.model && m.provider === mutation.provider);
             if (!model || (mutation.reasoningEffort !== undefined && !model.reasoningEfforts?.some(e => e.id === mutation.reasoningEffort))) throw new HostError('invalid_request');
             await this.permitted(sessionId, active, expectedWorkspaceId); active.throwIfAborted(); this.checkCurrent(view, sessionId);
-            await c.selectModel({ sessionId, provider: mutation.provider, model: mutation.model, ...(mutation.reasoningEffort ? { reasoningEffort: mutation.reasoningEffort } : {}) }); break;
+            await c.selectModel(check, { sessionId, provider: mutation.provider, model: mutation.model, ...(mutation.reasoningEffort ? { reasoningEffort: mutation.reasoningEffort } : {}) }); break;
           }
           case 'answer': {
             const snapshot = await this.snapshot(sessionId, active), pending = snapshot.pendingQuestions?.find(q => q.callId === mutation.callId);
             if (!pending) throw new HostError('question_expired'); const answer = mutationAnswer(mutation, pending); validateAnswer(pending, answer);
             await this.permitted(sessionId, active, expectedWorkspaceId); active.throwIfAborted(); this.checkCurrent(view, sessionId);
-            if (this.options.questionBridge?.answer(sessionId, mutation.callId, answer)) return;
-            if (pending.state !== 'continued' || !await this.options.answerContinued?.(sessionId, mutation.callId, answer)) throw new HostError('question_expired');
+            if (this.options.questionBridge?.answer(sessionId, mutation.callId, answer, check)) return;
+            if (pending.state !== 'continued' || !await this.options.answerContinued?.(sessionId, mutation.callId, answer, check)) throw new HostError('question_expired');
           }
         }
       } catch (error) { throw phoneError(error); }
@@ -1123,7 +1142,7 @@ export class DshAdapter implements HostAdapter {
       this.fileReservations.set(token, { sessionId, slots, budget }); return token;
     } finally { scope.end(); }
   }
-  async upload(sessionId: string, input: { data: AsyncIterable<Uint8Array>; size: number; mime: string; name: string; reservation?: FileUploadReservation }, signal: AbortSignal, expectedWorkspaceId: string): Promise<UploadedAttachment> {
+  async upload(sessionId: string, input: { data: AsyncIterable<Uint8Array>; size: number; mime: string; name: string; reservation?: FileUploadReservation }, signal: AbortSignal, expectedWorkspaceId: string, check: Check): Promise<UploadedAttachment> {
     const scope = this.scope(signal), active = scope.signal;
     try {
       if (!this.phoneCapabilities().attachments || input.size > UPLOAD_LIMIT) throw new HostError('payload_too_large');
@@ -1153,7 +1172,7 @@ export class DshAdapter implements HostAdapter {
           if (input.size === 0) reachedDsh = true;
         })();
         let result: Awaited<ReturnType<typeof service.uploadStream>>;
-        try { result = await service.uploadStream({ sessionId, data, signal: active, name: input.name }); }
+        try { active.throwIfAborted(); this.checkCurrent(view, sessionId); check(); result = await service.uploadStream({ sessionId, data, signal: active, name: input.name }); }
         catch (error) { if (!reachedDsh) budget.delete(key); throw error; }
         reservation.receiptId = result.receiptId;
         // DSH file refs omit MIME. Keep bounded passive metadata through hot reload;
@@ -1217,7 +1236,7 @@ export class DshAdapter implements HostAdapter {
       } catch (error) { throw phoneError(error); }
     } finally { scope.end(); }
   }
-  async prompt(sessionId: string, text: string, requestId: string, signal: AbortSignal, expectedWorkspaceId: string, options?: PromptOptions): Promise<void> {
+  async prompt(sessionId: string, text: string, requestId: string, signal: AbortSignal, expectedWorkspaceId: string, options: PromptOptions | undefined, check: Check): Promise<void> {
     const scope = this.scope(signal), active = scope.signal;
     try {
       if (!isUuid(requestId) || typeof text !== 'string' || (!text.trim() && !options?.attachments?.length)) throw new HostError('invalid_request');
@@ -1236,7 +1255,7 @@ export class DshAdapter implements HostAdapter {
       if (options?.delivery === 'steer' && !(point ? this.options.sessionStatus!(sessionId).running : legacy!.row.running)) throw new HostError('conflict');
       const content = [{ type: 'text' as const, text }, ...(options?.attachments ?? []).map(a => a.upstream)];
       try {
-        await this.options.sessionController.prompt({ requestId, sessionId, mode: options?.delivery ?? 'queue', content }, active);
+        await this.writes.prompt(check, { requestId, sessionId, mode: options?.delivery ?? 'queue', content }, active);
         // ACK can be a requestId dedup hit before attachment binding. Only public
         // resolve proving retirement can release this conservative reservation.
         const service = this.options.fileUploads;
@@ -1250,7 +1269,7 @@ export class DshAdapter implements HostAdapter {
       } catch (error) { throw phoneError(error); }
     } finally { scope.end(); }
   }
-  async cancel(sessionId: string, signal: AbortSignal, expectedCursor: number, expectedWorkspaceId: string): Promise<void> {
+  async cancel(sessionId: string, signal: AbortSignal, expectedCursor: number, expectedWorkspaceId: string, check: Check): Promise<void> {
     const scope = this.scope(signal), active = scope.signal;
     try {
       if (!Number.isSafeInteger(expectedCursor) || expectedCursor < -1) throw new HostError('invalid_request');
@@ -1262,7 +1281,7 @@ export class DshAdapter implements HostAdapter {
       if (!current.session.running || current.cursor !== expectedCursor) throw new HostError('conflict');
       // No await between the conservative freshness guard and the synchronous rc.2
       // cancellation call. Upstream still offers no atomic target-turn compare.
-      const result = this.options.sessionController.cancel({ sessionId });
+      const result = this.writes.cancel(check, { sessionId });
       if (object(result)?.accepted !== true) throw new HostError('unavailable');
     } finally { scope.end(); }
   }

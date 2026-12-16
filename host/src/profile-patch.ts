@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { load, JSON_SCHEMA, Type } from 'js-yaml';
 // DSH entry-list dialect permits !!js scalar expressions. Parse inertly: never eval them.
-const patchSchema = JSON_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: (source: string) => ({ inertDshExpression: source }) }));
+export const patchSchema = JSON_SCHEMA.extend(new Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: (source: string) => ({ inertDshExpression: source }) }));
 import { isEntryPoint } from './entry-point.ts';
 
 /** Installer seam: validate additive YAML without interpreting code tags or executing DSH. */

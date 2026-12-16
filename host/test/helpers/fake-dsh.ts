@@ -14,6 +14,7 @@ export async function fakeDsh(t: TestContext) {
   const answers = new Map<string, (args: any) => unknown>();
   const calls: { method: string; args: unknown }[] = [];
   const wss = new WebSocketServer({ noServer: true });
+  const frames: string[] = [];
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     seen.push({ path: url.pathname + url.search, host: req.headers.host, cookie: req.headers.cookie, origin: req.headers.origin, authorization: req.headers.authorization });
@@ -44,10 +45,10 @@ export async function fakeDsh(t: TestContext) {
   server.on('upgrade', (req, socket, head) => {
     seen.push({ path: req.url ?? '', host: req.headers.host, cookie: req.headers.cookie });
     if (req.url !== '/api/remote.mux' || req.headers.cookie !== `dshs_${req.headers.host}=${session}`) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
-    wss.handleUpgrade(req, socket, head, ws => ws.on('message', data => ws.send(`echo:${data}`)));
+    wss.handleUpgrade(req, socket, head, ws => ws.on('message', data => { frames.push(String(data)); ws.send(`echo:${data}`); }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>(resolve => { for (const client of wss.clients) client.terminate(); wss.close(); server.closeAllConnections(); server.close(() => resolve()); }));
   const port = (server.address() as AddressInfo).port;
-  return { origin: `http://127.0.0.1:${port}`, seen, calls, answers, logins: () => logins, rotate: () => { session = 'session-2'; } };
+  return { origin: `http://127.0.0.1:${port}`, server, seen, calls, answers, frames, clients: wss.clients, logins: () => logins, rotate: () => { session = 'session-2'; } };
 }

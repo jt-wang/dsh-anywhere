@@ -16,7 +16,7 @@ test('opening a short finished turn does not offer Jump to latest when the chat 
 
 test('a long chat offers Jump to latest only away from the end', async () => {
   const app = await finishedChat()
-  await app.press('label:Ran commands · 12s'); await app.waitFor('text:First thought paragraph 0.')
+  await app.press('label:Ran commands 12s'); await app.waitFor('text:First thought paragraph 0.')
   await app.waitFor('id:latest') // Opening the long process grows the list without a drag.
   await app.scroll('id:thread', 10000); await app.waitFor('text:Final answer.')
   await app.waitFor('id:latest', { state: 'gone' })

@@ -14,6 +14,8 @@ export const ERROR_DEFINITIONS = {
   unsupported_media_type: { status: 415, message: 'Use UTF-8 application/json.', retryable: false },
   question_expired: { status: 409, message: 'The question was already answered or is no longer available.', retryable: false },
   conflict: { status: 409, message: 'The request identity conflicts with an existing operation.', retryable: false },
+  not_newer: { status: 409, message: 'The companion already has an internal APK with the same or a higher versionCode.', retryable: false },
+  publish_busy: { status: 409, message: 'Another internal APK is being put into the companion. Try again when it finishes.', retryable: true },
   rate_limited: { status: 429, message: 'Too many requests. Try again later.', retryable: true },
   unavailable: { status: 503, message: 'The host is temporarily unavailable.', retryable: true },
   internal_error: { status: 500, message: 'The host could not complete this request.', retryable: false },

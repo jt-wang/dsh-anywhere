@@ -193,6 +193,6 @@ test('built dist CLI keeps oversized QR fallback file usable without cancelling 
     assert.equal(exitCode, 0, errors);
     assert.match(errors, /Invitation exceeds QR capacity; use the private JSON file instead/);
     assert.doesNotMatch(output + errors, new RegExp(invitation.pairingToken));
-    assert.ok(state.consumePairing(invitation.pairingToken, 'Synthetic phone').deviceToken, 'saved invitation retains a consumable offer');
+    assert.ok(state.consumePairing(invitation.pairingToken, 'Synthetic phone', () => {}).deviceToken, 'saved invitation retains a consumable offer');
   } finally { state.close(); }
 });

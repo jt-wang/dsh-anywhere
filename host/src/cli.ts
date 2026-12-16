@@ -15,6 +15,7 @@ import { readTailcatRelays, TAILCAT_NORMAL_PORT, TAILCAT_PAIRING_PORT } from './
 import { serveLocalPairing } from './local-pairing.ts';
 import type { LocalPairingOptions } from './local-pairing.ts';
 import { isEntryPoint } from './entry-point.ts';
+import { internalDir, publishInternal } from './android-internal.ts';
 
 export interface AdminIo { out: (text: string) => void; error: (text: string) => void }
 export interface AdminOptions {
@@ -88,7 +89,7 @@ async function invitationOutput(invitation: unknown, flags: Map<string, string |
     if (!isAbsolute(output)) throw new HostError('invalid_request');
     const path = await privatePath(output), invitations = await privatePath(join(dirname(configPath), 'invitations'));
     if (dirname(path) !== invitations) throw new HostError('unsafe_private_path');
-    await privateDirectory(invitations);
+    await privateDirectory(invitations, 'local-setup');
     try { await privateWrite(path, JSON.stringify(invitation) + '\n'); }
     catch (error) { throw (error as NodeJS.ErrnoException).code === 'EEXIST' ? new HostError('invitation_output_exists') : error; }
     io.out('Private one-use invitation JSON written. Do not share it.\n');
@@ -105,7 +106,7 @@ async function invitationOutput(invitation: unknown, flags: Map<string, string |
     }
   }
 }
-const HELP = `DSH Anywhere local administration (no remote admin listener)\n\nsetup-tailcat --config <new-private-dir/host.json> [--port 19445] [--host-name <name>] [--dsh-version auto|<verified-version>]\n     (Tailcat transport v3: loopback companion, native TLS identity, no OpenSSL; see docs/TAILCAT.md)\npair --config <private.json> --tailcat --read all [--execute all] (--qr and/or --output <file> | --local)\n     (QR/file: compare the four emoji the phone shows, then allow here)\n     (--local: same-Wi-Fi Bonjour pairing with a 6-digit code, macOS)\ntailcat-status --config <private.json>\ntailcat-relay --config <private.json> (--url wss://<relay> --token-file <owner-only file> | --off)\ntailcat-routes --config <private.json> [--lan on|off] [--tailcat-only on|off]\n     (same-network route, on by default and end-to-end encrypted; Tailcat only: no LAN, no relay)\n     (optional tailpocket-relay, opaque: DSH's TLS end to end; none by default; restart the companion to apply)\nsetup-direct --config <new-private-dir/host.json> --host <DNS-or-IP> [--host <SAN>...]\n     [--port 19445] [--bind 0.0.0.0] [--dsh-version auto|<verified-version>] [--openssl <absolute executable>]\ninit --config <private.json> --workspace <directory> [--dev-http]\n     [--host-name <name>] [--bind <IP>] [--port <port>]\n     [--cert <PEM> --key <PEM>] [--url <HTTPS URL>] [--include-certificate]\npair --config <private.json> --read all|<ids> [--execute all|<ids>] [--ttl <seconds>] [--url <URL>] (--qr and/or --output <private-invitations/file.json>)\ngrant --config <private.json> --device <id> --read all|<ids> [--execute all|<ids>]\ndevices --config <private.json>\nphone-changes --config <private.json>\n     (the computer's DSH settings and plugins phones changed, newest first)\nrevoke --config <private.json> --device <id>\n\nRegistry mode accepts all only; explicit IDs require explicit-list mode.\nOmitted --execute means read-only, including grant replacement.\nPair requires explicit --qr and/or --output. No offer is created without opt-in.\nInvitation JSON is never printed to stdout. QR/private files contain one-use secrets; keep them private.\nsetup-direct requires OpenSSL 3 for P-256 X.509; Node 24 alone cannot create certificates.\nQR uses dshm1 zlib/base64url, correction M. No OS trust or networking is changed.\n`;
+const HELP = `DSH Anywhere local administration (no remote admin listener)\n\nsetup-tailcat --config <new-private-dir/host.json> [--port 19445] [--host-name <name>] [--dsh-version auto|<verified-version>]\n     (Tailcat transport v3: loopback companion, native TLS identity, no OpenSSL; see docs/TAILCAT.md)\npair --config <private.json> --tailcat --read all [--execute all] (--qr and/or --output <file> | --local)\n     (QR/file: compare the four emoji the phone shows, then allow here)\n     (--local: same-Wi-Fi Bonjour pairing with a 6-digit code, macOS)\ntailcat-status --config <private.json>\ntailcat-relay --config <private.json> (--url wss://<relay> --token-file <owner-only file> | --off)\ntailcat-routes --config <private.json> [--lan on|off] [--tailcat-only on|off]\n     (same-network route, on by default and end-to-end encrypted; Tailcat only: no LAN, no relay)\n     (optional tailpocket-relay, opaque: DSH's TLS end to end; none by default; restart the companion to apply)\nsetup-direct --config <new-private-dir/host.json> --host <DNS-or-IP> [--host <SAN>...]\n     [--port 19445] [--bind 0.0.0.0] [--dsh-version auto|<verified-version>] [--openssl <absolute executable>]\ninit --config <private.json> --workspace <directory> [--dev-http]\n     [--host-name <name>] [--bind <IP>] [--port <port>]\n     [--cert <PEM> --key <PEM>] [--url <HTTPS URL>] [--include-certificate]\npair --config <private.json> --read all|<ids> [--execute all|<ids>] [--ttl <seconds>] [--url <URL>] (--qr and/or --output <private-invitations/file.json>)\ngrant --config <private.json> --device <id> --read all|<ids> [--execute all|<ids>]\ndevices --config <private.json>\nphone-changes --config <private.json>\n     (the computer's DSH settings and plugins phones changed, newest first)\nrevoke --config <private.json> --device <id>\nandroid-internal --config <private.json> --apk <file> --version-name X.Y.Z --version-code N\n\nRegistry mode accepts all only; explicit IDs require explicit-list mode.\nOmitted --execute means read-only, including grant replacement.\nPair requires explicit --qr and/or --output. No offer is created without opt-in.\nInvitation JSON is never printed to stdout. QR/private files contain one-use secrets; keep them private.\nsetup-direct requires OpenSSL 3 for P-256 X.509; Node 24 alone cannot create certificates.\nQR uses dshm1 zlib/base64url, correction M. No OS trust or networking is changed.\n`;
 function argumentsFor(argv: string[]) {
   const command = argv[0] ?? 'help';
   const flags = new Map<string, string | true>();
@@ -147,13 +148,21 @@ export async function runAdminCli(argv: string[], io: AdminIo = { out: text => p
   try {
     const { command, flags, hosts } = argumentsFor(argv);
     if (command === 'help' || command === '--help') { io.out(HELP); return 0; }
-    const known = command === 'verify-config' || command === 'tailcat-status' ? ['--config'] : command === 'setup-tailcat' ? ['--config', '--port', '--host-name', '--dsh-version'] : command === 'tailcat-relay' ? ['--config', '--url', '--token-file', '--off'] : command === 'tailcat-routes' ? ['--config', '--lan', '--tailcat-only'] : command === 'setup-direct' ? ['--config', '--port', '--bind', '--host-name', '--dsh-version', '--openssl'] : command === 'init' ? ['--config', '--workspace', '--dev-http', '--host-name', '--bind', '--port', '--cert', '--key', '--url', '--include-certificate'] : command === 'pair' ? ['--config', '--read', '--execute', '--ttl', '--url', '--qr', '--output', '--tailcat', '--local'] : command === 'grant' ? ['--config', '--device', '--read', '--execute'] : command === 'devices' || command === 'phone-changes' ? ['--config'] : command === 'revoke' ? ['--config', '--device'] : [];
+    const known = command === 'android-internal' ? ['--config', '--apk', '--version-name', '--version-code']
+      : command === 'verify-config' || command === 'tailcat-status' ? ['--config'] : command === 'setup-tailcat' ? ['--config', '--port', '--host-name', '--dsh-version'] : command === 'tailcat-relay' ? ['--config', '--url', '--token-file', '--off'] : command === 'tailcat-routes' ? ['--config', '--lan', '--tailcat-only'] : command === 'setup-direct' ? ['--config', '--port', '--bind', '--host-name', '--dsh-version', '--openssl'] : command === 'init' ? ['--config', '--workspace', '--dev-http', '--host-name', '--bind', '--port', '--cert', '--key', '--url', '--include-certificate'] : command === 'pair' ? ['--config', '--read', '--execute', '--ttl', '--url', '--qr', '--output', '--tailcat', '--local'] : command === 'grant' ? ['--config', '--device', '--read', '--execute'] : command === 'devices' || command === 'phone-changes' ? ['--config'] : command === 'revoke' ? ['--config', '--device'] : [];
     if (!known.length || [...flags.keys()].some(flag => !known.includes(flag))) throw new HostError('invalid_request');
     // Refuse implicit secret output before loading config or creating state/offers/grants.
     if ((command === 'pair' && flags.get('--qr') !== true && !flags.has('--output') && flags.get('--local') !== true) || (flags.has('--local') && flags.get('--tailcat') !== true)) throw new HostError('invitation_output_required');
     const configArgument = value(flags, '--config');
-    if ((command === 'setup-direct' || command === 'setup-tailcat' || command === 'tailcat-relay' || command === 'tailcat-routes' || command === 'verify-config') && !isAbsolute(configArgument)) throw new HostError('unsafe_private_path');
+    if ((command === 'android-internal' || command === 'setup-direct' || command === 'setup-tailcat' || command === 'tailcat-relay' || command === 'tailcat-routes' || command === 'verify-config') && !isAbsolute(configArgument)) throw new HostError('unsafe_private_path');
     const configPath = resolve(configArgument);
+    if (command === 'android-internal') {
+      const apk = value(flags, '--apk'), name = value(flags, '--version-name'), code = value(flags, '--version-code');
+      if (!/^\d{1,10}$/.test(code)) throw new HostError('invalid_request');
+      const config = await loadConfiguration(configPath, { administrationOnly: true });
+      const meta = await publishInternal(internalDir(config.statePath), resolve(apk), name, Number(code));
+      io.out(JSON.stringify(meta) + '\n'); return 0;
+    }
     if (command === 'setup-direct') {
       const rawPort = value(flags, '--port', '19445');
       if (!/^\d{1,5}$/.test(rawPort)) throw new HostError('invalid_request');
@@ -222,7 +231,7 @@ export async function runAdminCli(argv: string[], io: AdminIo = { out: text => p
       // Owner-only ACLs on Windows too (POSIX modes alone are ignored there). A new directory is created
       // private; an existing one is left as configured, but the written config file itself is protected.
       try { await lstat(dirname(configPath)); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; await privateDirectory(dirname(configPath)); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; await privateDirectory(dirname(configPath), 'local-setup'); }
       await writeFile(configPath, JSON.stringify(prepared.config, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
       await protectNewFile(configPath);
       state = new HostState(prepared.config.statePath);
@@ -320,7 +329,7 @@ export async function runAdminCli(argv: string[], io: AdminIo = { out: text => p
       const device = state.replaceDeviceGrants(deviceId, selectedGrants(config, flags));
       io.out(JSON.stringify({ deviceId: device.deviceId, grants: device.grants }) + '\n'); return 0;
     }
-    if (!state.revokeDevice(deviceId)) throw new HostError('not_found');
+    if (!state.revokeDevice(deviceId, () => { /* Desktop-local owner command. */ })) throw new HostError('not_found');
     io.out('Device revoked. Existing observation connections will close within one second.\n'); return 0;
   } catch (error) {
     const safe = publicError(error);

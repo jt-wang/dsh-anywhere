@@ -4,13 +4,13 @@ import { dirname, isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { HostError } from './errors.ts';
 import type { ChangeLabel } from './dsh-relay.ts';
-import type { CommandReceipt, DeviceGrants } from './types.ts';
+import type { Check, CommandReceipt, DeviceGrants } from './types.ts';
 
 export interface AuthorizedDevice { deviceId: string; deviceName: string; grants: DeviceGrants; createdAt: number }
 export interface DeviceSummary extends AuthorizedDevice { revokedAt: number | null }
 export interface PairingOffer { pairingToken: string; expiresAt: number }
 export interface PairingResult { deviceId: string; deviceToken: string }
-export interface StoredCommand { receipt: CommandReceipt; httpStatus: number; workspaceId: string | null }
+export interface StoredCommand { receipt: CommandReceipt; httpStatus: number; workspaceId: string | null; sessionId?: string | null }
 export interface CommandAdmission extends StoredCommand { fresh: boolean }
 export interface StateOptions { now?: () => number }
 export interface TailcatSnapshot { state: string | null; allowedClients: string[]; address: string | null; running: boolean; updatedAt: number;
@@ -50,6 +50,7 @@ export class HostState {
   private readonly now: () => number;
   private closed = false;
   private readonly revokeListeners = new Set<(deviceId: string) => void>();
+  private readonly grantListeners = new Set<(deviceId: string) => void>();
   private runtimeId: string | undefined;
   private runtimeLockDb: DatabaseSync | undefined;
 
@@ -85,6 +86,7 @@ export class HostState {
     `);
     // Early development databases have no scope column; unknown prior scope fails closed.
     if (!this.db.prepare('PRAGMA table_info(commands)').all().some(column => column.name === 'workspace_id')) this.db.exec('ALTER TABLE commands ADD COLUMN workspace_id TEXT');
+    if (!this.db.prepare('PRAGMA table_info(commands)').all().some(column => column.name === 'session_id')) this.db.exec('ALTER TABLE commands ADD COLUMN session_id TEXT');
     // NULL = paired before direct-device lifetimes existed; such devices stay valid until revoked.
     if (!this.db.prepare('PRAGMA table_info(devices)').all().some(column => column.name === 'expires_at')) this.db.exec('ALTER TABLE devices ADD COLUMN expires_at INTEGER');
     if (!this.db.prepare('PRAGMA table_info(devices)').all().some(column => column.name === 'publication_pending')) this.db.exec('ALTER TABLE devices ADD COLUMN publication_pending INTEGER NOT NULL DEFAULT 0');
@@ -172,8 +174,9 @@ export class HostState {
     const row = this.db.prepare('SELECT value FROM notification_state WHERE id=?').get(id);
     return row ? JSON.parse(String(row.value)) as T : undefined;
   }
-  writeNotificationState(id: string, value: unknown): void { this.writeNotificationStates([[id, value]]); }
-  writeNotificationStates(values: [string, unknown][]): void {
+  writeNotificationState(id: string, value: unknown, check: Check): void { this.writeNotificationStates([[id, value]], check); }
+  writeNotificationStates(values: [string, unknown][], check: Check): void {
+    check();
     this.transaction(() => {
       const insert = this.db.prepare('INSERT INTO notification_state(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value');
       for (const [id, value] of values) insert.run(id, JSON.stringify(value));
@@ -181,17 +184,18 @@ export class HostState {
   }
 
   /** Index-only exception, never an authorization grant. 256 IDs, seven days. */
-  rememberMobileSession(id: string): void {
+  rememberMobileSession(id: string, check: Check): void {
+    check();
     this.transaction(() => {
       this.db.prepare('DELETE FROM mobile_created_sessions WHERE expires_at<=?').run(this.now());
       this.db.prepare('INSERT INTO mobile_created_sessions(id,expires_at) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at').run(id, this.now() + 7 * 24 * 60 * 60_000);
       this.db.exec('DELETE FROM mobile_created_sessions WHERE id NOT IN (SELECT id FROM mobile_created_sessions ORDER BY expires_at DESC, rowid DESC LIMIT 256)');
     });
   }
-  mobileSessionVisible(id: string, blank: boolean | undefined): boolean {
+  mobileSessionVisible(id: string, blank: boolean | undefined, check: Check): boolean {
     const entry = this.db.prepare('SELECT expires_at FROM mobile_created_sessions WHERE id=?').get(id);
     const retained = !!entry && Number(entry.expires_at) > this.now();
-    if (entry && (blank === false || !retained)) this.db.prepare('DELETE FROM mobile_created_sessions WHERE id=?').run(id);
+    if (entry && (blank === false || !retained)) { check(); this.db.prepare('DELETE FROM mobile_created_sessions WHERE id=?').run(id); }
     return blank !== true || retained;
   }
 
@@ -207,7 +211,7 @@ export class HostState {
     return { pairingToken, expiresAt };
   }
 
-  consumePairing(pairingToken: string, deviceName: string): PairingResult {
+  consumePairing(pairingToken: string, deviceName: string, check: Check): PairingResult {
     if (typeof pairingToken !== 'string' || !TOKEN.test(pairingToken)) throw new HostError('unauthorized');
     if (typeof deviceName !== 'string' || !deviceName.trim() || Buffer.byteLength(deviceName, 'utf8') > 128 || /[\x00-\x1f\x7f]/.test(deviceName)) throw new HostError('invalid_request');
     return this.transaction(() => {
@@ -215,6 +219,7 @@ export class HostState {
       if (!row) throw new HostError('unauthorized');
       const deviceId = randomUUID();
       const deviceToken = randomBytes(32).toString('base64url');
+      check();
       this.db.prepare('UPDATE pairings SET consumed_at=? WHERE token_hash=?').run(this.now(), hashSecret(pairingToken));
       // Same bounded lifetime as relay device access; the phone treats the resulting 401 as re-pair.
       this.db.prepare('INSERT INTO devices (id, name, token_hash, grants, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)').run(deviceId, deviceName.trim(), hashSecret(deviceToken), String(row.grants), this.now(), this.now() + DEVICE_LIFETIME_MS);
@@ -240,9 +245,10 @@ export class HostState {
   }
   /** Helper persist event. Keys new to the allowlist belong to the open pairing window, else expire now. */
   /** state is null until the helper's node has chosen a DERP region (fresh identity, no phone yet). */
-  persistTailcat(state: string | null, allowedClients: string[], pairing?: { pairingHash: string; offerExpiresAt: number }): void {
+  persistTailcat(state: string | null, allowedClients: string[], pairing: { pairingHash: string; offerExpiresAt: number } | undefined, check: Check): void {
     if ((state !== null && (typeof state !== 'string' || !state || state.length > 16384)) || !Array.isArray(allowedClients) || allowedClients.length > 64 || allowedClients.some(key => typeof key !== 'string' || !TAILCAT_CLIENT.test(key)) || new Set(allowedClients).size !== allowedClients.length) throw new HostError('invalid_request');
     this.transaction(() => {
+      check();
       this.db.prepare("INSERT INTO tailcat_state (id,state,allowed,updated_at) VALUES (1,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,allowed=excluded.allowed,updated_at=excluded.updated_at").run(state, JSON.stringify([...allowedClients].sort()), this.now());
       const insert = this.db.prepare('INSERT OR IGNORE INTO tailcat_clients (public_key,pairing_hash,device_id,expires_at,created_at,confirmed) VALUES (?,?,NULL,?,?,0)');
       if (pairing && this.tailcatOfferRevoked(pairing.pairingHash)) pairing = undefined;  // its keys expire now
@@ -262,7 +268,7 @@ export class HostState {
    * A helper before window names (an upgrade can still run one) sends paired without its window: `named` false, and
    * `pairing` is the open window's offer, as the companion took it then. Such a paired never brings back a revoked key.
    */
-  recordTailcatPaired(client: string, pairing: { pairingHash: string; offerExpiresAt: number } | undefined, named = true): void {
+  recordTailcatPaired(client: string, pairing: { pairingHash: string; offerExpiresAt: number } | undefined, named: boolean, check: Check): void {
     if (!TAILCAT_CLIENT.test(client)) throw new HostError('invalid_request');
     // One transaction with the check: a revocation from the CLI's own connection cannot commit in between.
     this.transaction(() => {
@@ -270,6 +276,7 @@ export class HostState {
       if (this.tailcatRevoked(client) && (!named || !pairing || this.tailcatRevoked(client, pairing.pairingHash))) return;
       // An offer whose device was revoked admits no key, also one the helper reports only now.
       if (pairing && this.tailcatOfferRevoked(pairing.pairingHash)) return;
+      check();
       if (!named && !pairing) {
         // No window it can be told apart by: an unlinked key's guess goes and the key expires now (the phone pairs again).
         this.db.prepare('UPDATE tailcat_clients SET pairing_hash=NULL, confirmed=0, expires_at=? WHERE public_key=? AND device_id IS NULL').run(this.now(), client);
@@ -304,8 +311,9 @@ export class HostState {
       : this.db.prepare('SELECT 1 FROM tailcat_revoked WHERE public_key=? AND pairing_hash=? AND expires_at>?').get(key, pairingHash, this.now())) !== undefined;
   }
   /** Sweep, then the keys that may reach the companion: unexpired unconsumed offers and valid linked devices. */
-  tailcatAllowedClients(): string[] {
+  tailcatAllowedClients(check: Check): string[] {
     return this.transaction(() => {
+      check();
       this.db.prepare('DELETE FROM tailcat_revoked WHERE expires_at<=?').run(this.now());
       this.db.prepare('DELETE FROM tailcat_offer_devices WHERE expires_at<=?').run(this.now());
       this.db.prepare('DELETE FROM tailcat_clients WHERE device_id IS NULL AND expires_at<=?').run(this.now());
@@ -406,19 +414,22 @@ export class HostState {
     return this.db.prepare('SELECT * FROM devices ORDER BY created_at, id').all().map(row => ({ ...this.device(row), revokedAt: row.revoked_at === null ? null : Number(row.revoked_at) }));
   }
   /** Replace ONLY active device grants; credentials, relay capabilities and receipts are unchanged. */
-  replaceDeviceGrants(deviceId: string, grants: DeviceGrants): AuthorizedDevice {
-    const safeGrants = validateGrants(grants);
+  replaceDeviceGrants(deviceId: string, grants: DeviceGrants | ((current: DeviceGrants) => DeviceGrants)): AuthorizedDevice {
     if (!isRequestId(deviceId)) throw new HostError('invalid_request');
-    return this.transaction(() => {
+    const updated = this.transaction(() => {
       const device = this.getDevice(deviceId);
       if (!device) throw new HostError('not_found');
+      const safeGrants = validateGrants(typeof grants === 'function' ? grants(device.grants) : grants);
       const changed = this.db.prepare('UPDATE devices SET grants=? WHERE id=? AND revoked_at IS NULL').run(JSON.stringify(safeGrants), deviceId);
       if (!changed.changes) throw new HostError('not_found');
       return { ...device, grants: safeGrants };
     });
+    for (const listener of this.grantListeners) listener(deviceId);
+    return updated;
   }
-  revokeDevice(deviceId: string): boolean {
+  revokeDevice(deviceId: string, check: Check): boolean {
     const changed = this.transaction(() => {
+      check();
       const result = this.db.prepare('UPDATE devices SET revoked_at=?,publication_pending=0 WHERE id=? AND revoked_at IS NULL').run(this.now(), deviceId);
       if (result.changes === 0) return false;
       // Its phone key stays revoked for that offer as long as the offer could still let it in (an offer lives at most
@@ -435,8 +446,9 @@ export class HostState {
     return changed;
   }
   onRevoke(listener: (deviceId: string) => void): () => void { this.revokeListeners.add(listener); return () => this.revokeListeners.delete(listener); }
+  onGrantChange(listener: (deviceId: string) => void): () => void { this.grantListeners.add(listener); return () => this.grantListeners.delete(listener); }
 
-  admitCommand(deviceId: string, requestId: string, operation: string, payloadHash: string, workspaceId: string | null = null): CommandAdmission {
+  admitCommand(deviceId: string, requestId: string, operation: string, payloadHash: string, workspaceId: string | null = null, sessionId?: string): CommandAdmission {
     if (!isRequestId(requestId) || !/^[a-f0-9]{64}$/.test(payloadHash)) throw new HostError('invalid_request');
     requestId = requestId.toLowerCase();
     return this.transaction(() => {
@@ -448,7 +460,7 @@ export class HostState {
       }
       const updatedAt = this.now();
       // Dispatch intent is committed before any adapter call, including across a process crash.
-      this.db.prepare('INSERT INTO commands (device_id,request_id,operation,payload_hash,workspace_id,status,http_status,updated_at) VALUES (?,?,?,?,?,\'dispatching\',202,?)').run(deviceId, requestId, operation, payloadHash, workspaceId, updatedAt);
+      this.db.prepare('INSERT INTO commands (device_id,request_id,operation,payload_hash,workspace_id,session_id,status,http_status,updated_at) VALUES (?,?,?,?,?,?,\'dispatching\',202,?)').run(deviceId, requestId, operation, payloadHash, workspaceId, sessionId ?? null, updatedAt);
       return { fresh: true, receipt: { requestId, status: 'pending', updatedAt }, httpStatus: 202, workspaceId };
     });
   }
@@ -464,10 +476,13 @@ export class HostState {
     const receipt: CommandReceipt = { requestId: String(row.request_id), status: row.status === 'dispatching' ? 'pending' : row.status as CommandReceipt['status'], updatedAt: Number(row.updated_at) };
     if (row.result !== null) receipt.result = JSON.parse(String(row.result)) as NonNullable<CommandReceipt['result']>;
     if (row.error !== null) receipt.error = JSON.parse(String(row.error)) as NonNullable<CommandReceipt['error']>;
-    return { receipt, httpStatus: Number(row.http_status), workspaceId: row.workspace_id === null ? null : String(row.workspace_id) };
+    // Non-create commands from before session scopes were persisted have an unknown target (null).
+    const sessionId = row.operation === 'create' ? receipt.result?.sessionId : row.session_id as string | null;
+    return { receipt, httpStatus: Number(row.http_status), workspaceId: row.workspace_id === null ? null : String(row.workspace_id), ...(sessionId !== undefined ? { sessionId } : {}) };
   }
-  finishCommand(deviceId: string, requestId: string, status: Exclude<CommandReceipt['status'], 'pending'>, options: { result?: CommandReceipt['result']; error?: CommandReceipt['error']; httpStatus?: number } = {}): StoredCommand {
+  finishCommand(deviceId: string, requestId: string, status: Exclude<CommandReceipt['status'], 'pending'>, options: { result?: CommandReceipt['result']; error?: CommandReceipt['error']; httpStatus?: number }, check: Check): StoredCommand {
     const httpStatus = options.httpStatus ?? (status === 'uncertain' ? 202 : status === 'accepted' ? 200 : 400);
+    check();
     this.db.prepare("UPDATE commands SET status=?,result=?,error=?,http_status=?,updated_at=? WHERE device_id=? AND request_id=? AND status IN ('pending','dispatching')").run(status, options.result ? JSON.stringify(options.result) : null, options.error ? JSON.stringify(options.error) : null, httpStatus, this.now(), deviceId, requestId.toLowerCase());
     const result = this.getCommand(deviceId, requestId);
     if (!result) throw new HostError('not_found');
@@ -517,6 +532,7 @@ export class HostState {
     this.releaseRuntime();
     this.closed = true;
     this.revokeListeners.clear();
+    this.grantListeners.clear();
     this.db.close();
   }
 }

@@ -16,4 +16,11 @@ for (const scheme of ['light', 'dark'] as const) {
       expect(`${surface} ${contrast(t['muted-foreground']!, t[surface]!) >= 4.5}`).toBe(`${surface} true`)
     }
   })
+  test(`input focus is neutral and contrasts at least 3:1 in ${scheme}`, () => {
+    const t = app.theme.cssVars[scheme]
+    expect(/^#([0-9a-f]{2})\1\1$/i.test(t.ring)).toBe(true)
+    for (const surface of ['background', 'card', 'secondary'] as const) {
+      expect(`${surface} ${contrast(t.ring, t[surface]) >= 3}`).toBe(`${surface} true`)
+    }
+  })
 }

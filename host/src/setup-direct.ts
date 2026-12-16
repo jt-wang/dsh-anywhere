@@ -73,7 +73,7 @@ export async function setupDirect(options: DirectSetupOptions): Promise<{ baseUr
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
   const openssl = opensslExecutable(options.openssl);
-  await privateDirectory(dir); await privateDirectory(join(dir, 'state')); await privateDirectory(join(dir, 'invitations'));
+  await privateDirectory(dir, 'local-setup'); await privateDirectory(join(dir, 'state'), 'local-setup'); await privateDirectory(join(dir, 'invitations'), 'local-setup');
   const certPath = join(dir, 'tls-cert.pem'), keyPath = join(dir, 'tls-key.pem');
   // Node 24 X509Certificate is read/verify-only. Use vetted OpenSSL, never custom ASN.1.
   const generated = spawnSync(openssl, ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-sha256', '-nodes', '-days', '825', '-keyout', keyPath, '-out', certPath, '-subj', '/CN=DSH Anywhere companion', '-addext', `subjectAltName=${hosts.map(host => `${isIP(host) ? 'IP' : 'DNS'}:${host}`).join(',')}`, '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'keyUsage=critical,digitalSignature', '-addext', 'extendedKeyUsage=serverAuth'], { stdio: 'ignore', windowsHide: true, timeout: 30000 });

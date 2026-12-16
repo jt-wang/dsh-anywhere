@@ -1,13 +1,15 @@
 // Extends rc.5's speech capability; no provider credentials, Session calls or automatic send.
 import { readFailure } from './read-failure.ts'
 export interface VoiceClient {
+  companion?<T>(method: string, args: Record<string, unknown>): Promise<T>
   rpc<T = any>(method: string, args: Record<string, unknown>): Promise<T>
   stream?(endpoint: string, args: unknown, onItem: (v: unknown) => void, onError?: (e: unknown) => void): () => void
 }
 export interface VoiceProvider {
   id: string; name?: string; location: 'host-local' | 'cloud'; languages: string[]
+  downloadSources?: string[]
   setupEstimate?: { recommendedDiskBytes: number; minimumMinutes: number; maximumMinutes: number }
-  preparation: { phase: string; reason?: string; completedBytes?: number; totalBytes?: number; message?: string; steps?: { kind: string; status: string }[] }
+  preparation: { phase: string; reason?: string; completedBytes?: number; totalBytes?: number; message?: string; download?: { resource?: string; source: string; reason: string; status?: number }; steps?: { kind: string; status: string }[] }
 }
 export interface VoiceCatalog {
   maxAudioBytes: number; maxDurationSeconds: number

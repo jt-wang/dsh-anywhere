@@ -139,24 +139,29 @@ export function createDeterministicAdapter(Base: typeof LlmAdapter) {
   }();
 }
 
-/** The connection plugin requires a browser signing record; keep only this NEW record in RAM. */
+/** The connection and token-auth plugins require browser signing and device-credential records; keep only these NEW records in RAM. */
 export function ephemeralBrowserCredentials(Base: typeof CredentialProvider) {
   return class EphemeralBrowserCredentials extends Base {
-    private record: CredentialRecord | undefined;
-    private assertBrowser(key: CredentialKey) { assert.equal(String(key), 'client-connection/browser-session'); }
+    private records = new Map<string, CredentialRecord>();
+    private assertBrowser(key: CredentialKey) {
+      const id = String(key);
+      assert.ok(id === 'client-connection/browser-session' || /^host-authentication-token\/device-credentials-[a-f0-9]{64}$/.test(id),
+        `Unexpected canary credential record: ${id}`);
+      return id;
+    }
     async resolve(): Promise<undefined> { throw new Error('Credential reference resolution is disabled in canary'); }
     async describe() { return { configured: false, writable: false }; }
     async set(): Promise<void> { throw new Error('Credential writes disabled in canary'); }
     async unset(): Promise<void> { throw new Error('Credential writes disabled in canary'); }
-    async readRecord(key: CredentialKey) { this.assertBrowser(key); return this.record; }
-    async describeRecord(key: CredentialKey) { this.assertBrowser(key); return { configured: this.record !== undefined, writable: true }; }
+    async readRecord(key: CredentialKey) { return this.records.get(this.assertBrowser(key)); }
+    async describeRecord(key: CredentialKey) { return { configured: this.records.has(this.assertBrowser(key)), writable: true }; }
     async listRecords() { return []; }
     async modifyRecord(key: CredentialKey, mutate: (current: CredentialRecord | undefined) => Promise<CredentialRecord | undefined>) {
-      this.assertBrowser(key);
-      const next = await mutate(this.record);
-      if (next !== undefined) this.record = next;
-      return this.record;
+      const id = this.assertBrowser(key);
+      const next = await mutate(this.records.get(id));
+      if (next !== undefined) this.records.set(id, next);
+      return this.records.get(id);
     }
-    async deleteRecord(key: CredentialKey) { this.assertBrowser(key); this.record = undefined; }
+    async deleteRecord(key: CredentialKey) { this.records.delete(this.assertBrowser(key)); }
   };
 }

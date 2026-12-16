@@ -164,7 +164,7 @@ final class HeaderButtonsTests: XCTestCase {
             XCTAssertFalse(opened.exists)
             tapAt(x: x, y: y)
             XCTAssertTrue(opened.waitForExistence(timeout: 5), "Tap 4 pt outside the \(edge) edge of \(id) \(frame) did not open \(destination)")
-            tapAt(x: 30, y: id == "new-chat" ? 130 : app.frame.height - 120)
+            tapAt(x: 30, y: id == "new-chat" || id == "chat-more" ? 130 : app.frame.height - 120)
             expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: opened)
             waitForExpectations(timeout: 5)
         }

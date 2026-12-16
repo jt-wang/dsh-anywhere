@@ -176,7 +176,7 @@ test('Reject stops the agent there', async () => {
   await app.press('id:reject')
   await app.waitFor('text:OK, I left the folder alone.')
   expect(app.texts().some(text => text.startsWith('Ran commands'))).toBe(false)
-  expect(app.shows('label:/^Activity · /')).toBe(true)
+  expect(app.shows('label:/^Activity [0-9]/')).toBe(true)
   stayedOnThePhone(app)
 })
 

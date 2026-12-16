@@ -8,18 +8,24 @@ import { S } from './strings.ts'
 import { Icon } from './ui.tsx'
 import { failure, modeFor, readImage, type ImagePreview, type Mode, type Stat } from './presented.ts'
 import { presentedWords as words } from './presented-strings.ts'
+import { CompanionUpdate, updateRevision, type UpdateOptions } from './companion-update.tsx'
+import type { Info } from './companion-update.ts'
 
-export function PresentedCard(props: { sessionId: string; file: PresentedFile; computer?: () => void }) {
+export function PresentedCard(props: UpdateOptions & { sessionId: string; file: PresentedFile }) {
   const f = props.file, ref = { sessionId: props.sessionId, seq: f.seq, index: f.index }
   const mode = signal<Mode>('loading'), stat = signal<Stat | undefined>(undefined), src = signal(''), viewer = signal(false)
   const ratio = signal(1.6), width = signal(300), viewport = signal({ width: 320, height: 480 }), busy = signal(false)
   const feedback = signal<'' | 'saved' | 'denied' | 'saveFailed' | 'shareFailed'>(''), attempt = signal(0)
   const name = () => stat()?.name ?? nameOf(f.path.replace(/\\/g, '/')), size = () => stat()?.bytes === undefined ? '' : sizeLabel(stat()!.bytes!)
   const description = () => (f.description ?? stat()?.description ?? '').replace(/\s*\([^()]*\)\s*$/, '').trim() || typeLabel(name()) || S.file
+  const old = signal<Info | undefined>(undefined)
   let image: ImagePreview | undefined, generation = 0
   cleanup(() => { generation++; image?.release() })
+  effect(() => { updateRevision(); if (untracked(old)) attempt.update(n => n + 1) })
   effect(() => {
     const gen = ++generation, online = connection() === 'online'; attempt()
+    // Keep the update controls mounted across the expected loss of the socket.
+    if (!online && untracked(old)) return
     viewer.set(false); feedback.set(''); src.set(''); stat.set(undefined); image?.release(); image = undefined; busy.set(false)
     if (!online) { mode.set('offline'); return }
     mode.set('loading')
@@ -27,7 +33,8 @@ export function PresentedCard(props: { sessionId: string; file: PresentedFile; c
       try {
         const client = dsh(), info = await client.computer()
         if (gen !== generation) return
-        if (!info.presented) { mode.set('old'); return }
+        if (!info.presented) { old.set(info); mode.set('old'); return }
+        old.set(undefined)
         const meta = await client.companion<Stat>('presented/stat', ref)
         if (gen !== generation) return
         stat.set(meta)
@@ -63,14 +70,13 @@ export function PresentedCard(props: { sessionId: string; file: PresentedFile; c
     if (m === 'large') return words().large.replace('{size}', size() ? ` (${size()})` : '')
     return m === 'image' ? '' : words()[m]
   }
-  const action = () => mode() === 'failed' ? S.retry : mode() === 'old' && props.computer ? words().update : mode() === 'preview' ? words().share : ''
+  const action = () => mode() === 'failed' ? S.retry : mode() === 'preview' ? words().share : ''
   const press = () => {
     if (busy()) return
     switch (mode()) {
       case 'image': feedback.set(''); viewer.set(true); break
       case 'other': case 'preview': void send(false); break
       case 'failed': attempt.update(n => n + 1); break
-      case 'old': props.computer?.(); break
     }
   }
   const cardPressable = () => mode() === 'image' || mode() === 'other'
@@ -83,6 +89,7 @@ export function PresentedCard(props: { sessionId: string; file: PresentedFile; c
         <Text class="text-muted-foreground text-[13px]">{description()}</Text>
         <If when={size()}><Text class="text-muted-foreground text-[13px]">{size()}</Text></If>
         <If when={message()}><Text class="text-muted-foreground text-[13px]">{message()}</Text></If>
+        <If when={old()}><CompanionUpdate info={old()!} pin={props.pin} pollMs={props.pollMs} timeoutMs={props.timeoutMs} /></If>
         <If when={action()}>
           <View role="button" accessibilityLabel={action()} onPress={press} class="self-start px-4 min-h-[40px] rounded-[10px] bg-secondary items-center justify-center active:opacity-70">
             <Text class="text-foreground text-[15px] font-medium">{action()}</Text>

@@ -92,11 +92,11 @@ test('arguments cut anywhere still give what has arrived, and never throw', () =
   for (const cut of ['', '{', '{"', '{"a', '{"a"', '{"a":', '{"a":"', '{"a":"\\', '{"a":"\\u00', 'nonsense', '[1]']) expect(typeof fieldsSoFar(cut)).toBe('object')
 })
 
-test('the line reads as Desktop\'s: the words, a dot, the detail', () => {
+test('the process line shows its activity followed by the current detail', () => {
   const en = stringsFor('en'), zh = stringsFor('zh'), ru = stringsFor('ru')
-  expect(liveText({ detail: 'This gives the room id' }, 'analyzing', en)).toBe('Analyzing the request · This gives the room id')
+  expect(liveText({ detail: 'This gives the room id' }, 'analyzing', en)).toBe('Analyzing the request This gives the room id')
   expect(liveText({ detail: '' }, 'commands', en)).toBe('Running commands')
-  expect(liveText({ preparing: 'write', detail: 'notes.md' }, 'analyzing', en)).toBe('Preparing to write files · notes.md')
+  expect(liveText({ preparing: 'write', detail: 'notes.md' }, 'analyzing', en)).toBe('Preparing to write files notes.md')
   expect(liveText({ preparing: 'commands', detail: '' }, 'analyzing', zh)).toBe('准备运行命令')
   expect(Object.keys(ru.prepare).sort()).toEqual(Object.keys(en.prepare).sort())
   expect(Object.keys(zh.prepare).sort()).toEqual(Object.keys(en.prepare).sort())

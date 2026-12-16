@@ -109,6 +109,7 @@ export const JA: Strings = {
   dsh: {
     'client/subagent-controls-unverified': 'この DSH バージョンではサブエージェントを操作できません。DSH Anywhere を更新してください。',
     'session/fork-unavailable': 'このチャットには完了したターンがありません',
+    'session/model-unavailable': 'このモデルはコンピュータで使えません。別のモデルを選んでください。',
     'session/migration-required': 'フォークする前に、パソコンで元のチャットを開いて移行を完了してください。',
     'directory-picker/outside-home': 'スマートフォンで開けるのは、ホームフォルダとワークスペース内のフォルダだけです。',
     'directory-picker/not-found': 'このフォルダはもうありません。', 'directory-picker/not-directory': 'これはフォルダではありません。',

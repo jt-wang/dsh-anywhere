@@ -66,10 +66,36 @@ test('presented bytes open in the viewer, save to photos and share; the archive 
   expect(app.host.calls().filter(c => c.name.startsWith('presented.')).map(c => [c.name, c.data])).toEqual([['presented.saveImage', img], ['presented.share', img], ['presented.share', { name: 'archive.zip', mediaType: 'application/zip', data: zip }]])
 })
 
-for (const [scenario, text] of [['Loading','Loading…'], ['Missing','This file was moved or deleted on the computer'], ['Preview limit','Too large to preview'], ['Send limit','Too large to send to the phone (41.9 MB). Open it on the computer.'], ['Old companion','Update DSH Anywhere on your computer to see files here']]) test(`presented: ${scenario}`, async () => {
+for (const [scenario, text] of [['Loading','Loading…'], ['Missing','This file was moved or deleted on the computer'], ['Preview limit','Too large to preview'], ['Send limit','Too large to send to the phone (41.9 MB). Open it on the computer.'], ['Old companion','This file needs a newer version of DSH Anywhere on your computer.']]) test(`presented: ${scenario}`, async () => {
   const app = await fixture(scenario); await app.waitFor('text:chart.png'); await app.waitFor(`text:${text}`)
-  if (scenario === 'Old companion') { await app.press('id:presented-0 >> role:button[Update on computer]'); await app.waitFor('text:Computer settings'); await app.press('id:scenario'); await app.waitFor('text:Connect to your computer to see this file') }
+  if (scenario === 'Old companion') {
+    await app.press('id:presented-0 >> role:button[Update]'); await app.waitFor('text:Update DSH Anywhere on your computer to 0.8.17?')
+    await app.press('id:action-no'); await app.waitFor('id:presented-0 >> role:button[Update]')
+    await app.press('id:presented-0 >> role:button[Update]'); await app.press('id:action-yes'); await app.waitFor('id:presented-image')
+  }
   if (scenario === 'Preview limit') { await app.press('id:presented-0 >> role:button[Share]'); await app.waitUntil(() => app.host.calls().some(c => c.name === 'presented.share')) }
+})
+
+for (const [update, reason] of [
+  ['restart','The new version is installed. It loads when DeepSeek Harness restarts. Restarting stops running tasks. On the computer, quit DeepSeek Harness and open it again.'],
+  ['download','Download failed. Check the computer’s internet connection and try again.'],
+  ['verify','The installed package didn’t match what this app expects, so DSH Anywhere was turned off on the computer. Run this command on the computer to put 0.8.16 back, then turn DSH Anywhere on in DeepSeek Harness Plugins.'],
+  ['verifyOpen','The installed package didn’t match what this app expects, and DSH Anywhere couldn’t confirm it was turned off. In DeepSeek Harness Plugins, turn DSH Anywhere off, run this command on the computer to put 0.8.16 back, then turn it on.'],
+  ['mismatch','The package on npm didn’t match what this app expects, so nothing was installed. 0.8.16 keeps running.'],
+  ['disk','Not enough disk space on the computer. Free up space and try again.'],
+  ['override','DeepSeek Harness on this computer uses a package registry other than its defaults, so the phone can’t check what it installs. Run this command on the computer.'],
+  ['refused','update_version_refused'], ['notBack','dsh plugin --profile desktop add @jt-wang/dsh-anywhere@0.8.16'],
+  ['readOnly','This phone can only view. Run this command on the computer.'], ['command','Run this command on the computer to update DSH Anywhere.'], ['offline','Connect to your computer first.'],
+] as const) test(`file update: ${update}`, async () => {
+  const app = await fixture('Old companion', { host: { params: { update, pollMs: 5, timeoutMs: 80 } } })
+  if (!['readOnly','command','offline'].includes(update)) {
+    await app.waitFor('id:presented-0 >> role:button[Update]'); await app.press('id:presented-0 >> role:button[Update]'); await app.press('id:action-yes')
+  }
+  await app.waitFor(`text:${reason}`)
+  if (update === 'restart') { await app.waitFor('id:action-close'); await app.press('id:action-close'); await app.waitFor(`text:${reason}`) }
+  if (['command','readOnly','notBack','override','verify','verifyOpen'].includes(update)) expect(app.texts()).toContain('Copy command')
+  if (update === 'mismatch') expect(app.texts()).not.toContain('Copy command')
+  if (update === 'verify' || update === 'verifyOpen') expect(app.texts()).toContain('dsh plugin --profile desktop add @jt-wang/dsh-anywhere@0.8.16')
 })
 
 test('a denied save explains photo access and opens the system settings', async () => {

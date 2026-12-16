@@ -16,7 +16,7 @@ const states = [
 // Each screenshot marks a screen for the probe. Android acknowledges it after its taps; iOS only needs time to
 // measure the screen. A headless run cannot draw and goes on at once.
 let headless = false
-async function mark(app: App, name: string, holdMs = 6_000) {
+async function mark(app: App, name: string, holdMs = 15_000) {
   if (headless) return
   const acks = () => Number(app.storage()['header-probe-acks'] ?? 0)
   const before = acks()
