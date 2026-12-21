@@ -104,22 +104,25 @@ export class Dsh {
   async getV1<T>(path: string): Promise<T> {
     const finish = diagnostics.request(path.split('?')[0]!)
     let outcome = 'network_error', status: number | undefined, bytes: number | undefined
+    // Given up after rpcMs, reply body included, as a call is: a body that never comes would otherwise hold whoever
+    // waits on it (the reachability check, the chats page's first read) for good.
+    const cancel = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { cancel.abort(); reject(new DshError('timeout', 'The computer did not answer')) }, this.io.rpcMs ?? 20_000) })
     try {
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new DshError('timeout', 'The computer did not answer')), this.io.rpcMs ?? 20_000) })
       let res: Response
       // These reads count for the link as DSH's calls do: until the computer has described itself (a cold start, a
       // new link) the app makes no other call, and a phone that may only read never does.
-      try { res = await Promise.race([(this.io.fetch ?? fetch)(`${this.origin.replace(/\/dsh\/?$/, '')}/v1/${path}`, { method: 'GET', headers: { authorization: `Bearer ${this.key}` } } as RequestInit), timeout]) }
-      catch (e) { this.failed(); throw e instanceof DshError ? e : new DshError('network', 'Can’t reach your computer') } finally { clearTimeout(timer) }
+      try { res = await Promise.race([(this.io.fetch ?? fetch)(`${this.origin.replace(/\/dsh\/?$/, '')}/v1/${path}`, { method: 'GET', headers: { authorization: `Bearer ${this.key}` }, signal: cancel.signal } as RequestInit), timeout]) }
+      catch (e) { this.failed(); throw e instanceof DshError ? e : new DshError('network', 'Can’t reach your computer') }
       this.worked()
       status = res.status; if (diagnostics.accepts('network')) bytes = contentLength(res)
       if (res.status === 401) throw new DshError('unauthorized', 'The computer did not accept this phone')
       if (!res.ok) throw new DshError(`http/${res.status}`, `HTTP ${res.status}`)
-      const v = await res.json() as T
+      const v = await Promise.race([res.json() as Promise<T>, timeout])
       outcome = 'ok'
       return v
-    } catch (e) { outcome = diagnosticOutcome(e); throw e } finally { finish(outcome, status, bytes) }
+    } catch (e) { outcome = diagnosticOutcome(e); throw e } finally { clearTimeout(timer); finish(outcome, status, bytes) }
   }
 
   private async call<T>(url: string, method: string, args: Record<string, unknown>): Promise<T> {

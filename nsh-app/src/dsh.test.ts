@@ -231,6 +231,17 @@ test('a call the phone gives up on is cancelled, and a reply body that stalls is
   expect([settled, code, signals[1]?.aborted]).toEqual(['failed', 'timeout', true])
 })
 
+// The app reads the computer's description before anything else and on every reachability check: one whose body never
+// came hung that check for good, so the phone stayed on "isn't answering" after the computer was back.
+test('a /v1 read whose body stalls after the headers is given up and cancelled, as a call is', async () => {
+  const signals: AbortSignal[] = []
+  const stalls = (_: unknown, init: any) => { signals.push(init.signal); return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: () => new Promise(() => {}) }) }
+  const dsh = new Dsh('http://h/dsh', 'k', { fetch: stalls as any, socket: (u) => new FakeSocket(u), rpcMs: 30 })
+  let code = ''
+  const settled = await Promise.race([dsh.computer().then(() => 'answered', e => { code = (e as { code?: string }).code ?? ''; return 'failed' }), new Promise(r => setTimeout(() => r('stuck'), 500))])
+  expect([settled, code, signals[0]?.aborted]).toEqual(['failed', 'timeout', true])
+})
+
 test('a call the computer never answers fails with a timeout instead of waiting forever', async () => {
   const dsh = new Dsh('http://h', 'k', { fetch: () => new Promise(() => {}), socket: (u) => new FakeSocket(u), rpcMs: 30 })
   let code = ''
