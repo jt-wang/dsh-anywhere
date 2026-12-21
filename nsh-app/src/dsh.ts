@@ -60,6 +60,7 @@ export class Dsh {
   private failures = 0
   private rebuiltAt = -Infinity
   private connecting: ReturnType<typeof setTimeout> | undefined
+  private unanswered: ReturnType<typeof setTimeout> | undefined
   onState: (s: ConnectionState) => void = () => {}
   onControl: (allowed: boolean) => void = () => {}
   /** When the next try is; undefined while one is under way, or when none is coming (`hold`). */
@@ -104,22 +105,25 @@ export class Dsh {
   async getV1<T>(path: string): Promise<T> {
     const finish = diagnostics.request(path.split('?')[0]!)
     let outcome = 'network_error', status: number | undefined, bytes: number | undefined
+    // Given up after rpcMs, reply body included, as a call is: a body that never comes would otherwise hold whoever
+    // waits on it (the reachability check, the chats page's first read) for good.
+    const cancel = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { cancel.abort(); reject(new DshError('timeout', 'The computer did not answer')) }, this.io.rpcMs ?? 20_000) })
     try {
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new DshError('timeout', 'The computer did not answer')), this.io.rpcMs ?? 20_000) })
       let res: Response
       // These reads count for the link as DSH's calls do: until the computer has described itself (a cold start, a
       // new link) the app makes no other call, and a phone that may only read never does.
-      try { res = await Promise.race([(this.io.fetch ?? fetch)(`${this.origin.replace(/\/dsh\/?$/, '')}/v1/${path}`, { method: 'GET', headers: { authorization: `Bearer ${this.key}` } } as RequestInit), timeout]) }
-      catch (e) { this.failed(); throw e instanceof DshError ? e : new DshError('network', 'Can’t reach your computer') } finally { clearTimeout(timer) }
+      try { res = await Promise.race([(this.io.fetch ?? fetch)(`${this.origin.replace(/\/dsh\/?$/, '')}/v1/${path}`, { method: 'GET', headers: { authorization: `Bearer ${this.key}` }, signal: cancel.signal } as RequestInit), timeout]) }
+      catch (e) { this.failed(); throw e instanceof DshError ? e : new DshError('network', 'Can’t reach your computer') }
       this.worked()
       status = res.status; if (diagnostics.accepts('network')) bytes = contentLength(res)
       if (res.status === 401) throw new DshError('unauthorized', 'The computer did not accept this phone')
       if (!res.ok) throw new DshError(`http/${res.status}`, `HTTP ${res.status}`)
-      const v = await res.json() as T
+      const v = await Promise.race([res.json() as Promise<T>, timeout])
       outcome = 'ok'
       return v
-    } catch (e) { outcome = diagnosticOutcome(e); throw e } finally { finish(outcome, status, bytes) }
+    } catch (e) { outcome = diagnosticOutcome(e); throw e } finally { clearTimeout(timer); finish(outcome, status, bytes) }
   }
 
   private async call<T>(url: string, method: string, args: Record<string, unknown>): Promise<T> {
@@ -179,7 +183,7 @@ export class Dsh {
     if (!this.streams.size) return
     const waiting = this.socket
     if (waiting && waiting.readyState !== 1) {
-      this.socket = undefined; clearTimeout(this.connecting)
+      this.socket = undefined; clearTimeout(this.connecting); clearTimeout(this.unanswered); this.unanswered = undefined
       waiting.onopen = waiting.onmessage = waiting.onclose = waiting.onerror = null
       try { waiting.close() } catch {}
     }
@@ -219,10 +223,17 @@ export class Dsh {
   /** No more tries until `retryNow`: trying again can't help, as with a computer that refuses this phone. */
   hold(): void { this.held = true; clearTimeout(this.retry); this.onRetryAt(undefined) }
 
-  close(): void { this.closed = true; clearTimeout(this.retry); clearTimeout(this.connecting); this.streams.clear(); this.socket?.close() }
+  close(): void { this.closed = true; clearTimeout(this.retry); clearTimeout(this.connecting); clearTimeout(this.unanswered); this.streams.clear(); this.socket?.close() }
 
   private visible(s: Stream) { return this.foreground || s.endpoint === '$events' || s.endpoint === 'terminal/retain' }
-  private sendOpen(s: Stream) { if (this.visible(s)) this.send({ type: 'open', streamId: s.id, endpoint: s.endpoint, payload: { args: s.args } }) }
+  /** Every stream starts with a frame (a follow's snapshot, $events' ready). A socket that carries nothing back within
+   * `rpcMs` of an open has died without a word (a NAT or proxy that dropped the connection while it was idle, with no
+   * close the phone could see): it is dropped, and every stream reopens on a new one. */
+  private sendOpen(s: Stream) {
+    const socket = this.socket
+    if (!this.visible(s) || !socket || !this.send({ type: 'open', streamId: s.id, endpoint: s.endpoint, payload: { args: s.args } }) || this.unanswered !== undefined) return
+    this.unanswered = setTimeout(() => { this.unanswered = undefined; if (this.socket === socket) { this.drop(socket); try { socket.close() } catch {} } }, this.io.rpcMs ?? 20_000)
+  }
 
   /** A socket can die before it says so: a failed send drops it, and every stream reopens on the next one. */
   private send(message: unknown): boolean {
@@ -234,7 +245,7 @@ export class Dsh {
   private drop(socket: SocketLike) {
     if (this.socket !== socket) return
     this.socket = undefined
-    clearTimeout(this.connecting)
+    clearTimeout(this.connecting); clearTimeout(this.unanswered); this.unanswered = undefined
     this.failed()
     this.onState('offline')
     if (this.closed || this.streams.size === 0 || this.held || !this.retryEnabled) return
@@ -262,6 +273,7 @@ export class Dsh {
       for (const s of all) { s.id = nextId(); this.streams.set(s.id, s); this.sendOpen(s) }
     }
     socket.onmessage = (e) => {
+      if (this.socket === socket) { clearTimeout(this.unanswered); this.unanswered = undefined }
       let m: any; try { m = JSON.parse(e.data) } catch { return }
       const s = this.streams.get(m?.streamId); if (!s || !this.visible(s)) return
       if (m.type === 'item') s.onItem(m.value)

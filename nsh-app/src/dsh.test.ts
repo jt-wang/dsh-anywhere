@@ -231,6 +231,17 @@ test('a call the phone gives up on is cancelled, and a reply body that stalls is
   expect([settled, code, signals[1]?.aborted]).toEqual(['failed', 'timeout', true])
 })
 
+// The app reads the computer's description before anything else and on every reachability check: one whose body never
+// came hung that check for good, so the phone stayed on "isn't answering" after the computer was back.
+test('a /v1 read whose body stalls after the headers is given up and cancelled, as a call is', async () => {
+  const signals: AbortSignal[] = []
+  const stalls = (_: unknown, init: any) => { signals.push(init.signal); return Promise.resolve({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: () => new Promise(() => {}) }) }
+  const dsh = new Dsh('http://h/dsh', 'k', { fetch: stalls as any, socket: (u) => new FakeSocket(u), rpcMs: 30 })
+  let code = ''
+  const settled = await Promise.race([dsh.computer().then(() => 'answered', e => { code = (e as { code?: string }).code ?? ''; return 'failed' }), new Promise(r => setTimeout(() => r('stuck'), 500))])
+  expect([settled, code, signals[0]?.aborted]).toEqual(['failed', 'timeout', true])
+})
+
 test('a call the computer never answers fails with a timeout instead of waiting forever', async () => {
   const dsh = new Dsh('http://h', 'k', { fetch: () => new Promise(() => {}), socket: (u) => new FakeSocket(u), rpcMs: 30 })
   let code = ''
@@ -249,6 +260,30 @@ test('an answer that carries bytes comes as multipart, as DSH sends readBytes: t
   const v = await dsh.rpc<{ data: Uint8Array; version: string }>('workspaceFiles/readBytes', {})
   expect([...v.data]).toEqual([71, 73, 70, 56])
   expect(v.version).toBe('v1')
+})
+
+// A connection that a NAT or proxy dropped while idle can stay open on the phone and carry nothing either way: a chat
+// opened on it stayed on Connecting… and approvals stopped coming, until the app went to the background and back.
+test('a socket that carries nothing back for a stream opened on it is dropped, and every stream reopens on a new one', async () => {
+  const sockets: FakeSocket[] = []
+  const dsh = new Dsh('http://h', 'k', { socket: (u) => { const s = new FakeSocket(u); sockets.push(s); return s }, rpcMs: 30, retryMs: 0 })
+  const got: unknown[] = []
+  dsh.stream('$events', {}, () => {})
+  sockets[0]!.open()
+  sockets[0]!.push({ type: 'item', streamId: sockets[0]!.sent[0].streamId, value: { type: 'ready', clientId: 'c1' } })
+  await wait(80) // quiet after answering is fine
+  expect(sockets.length).toBe(1)
+  dsh.stream('session/follow', {}, (v) => got.push(v)) // the link has died without a word: this open is never answered
+  await until(() => sockets.length === 2)
+  expect(sockets[0]!.readyState).toBe(3)
+  sockets[1]!.open()
+  expect(sockets[1]!.sent.map((m) => m.endpoint).sort()).toEqual(['$events', 'session/follow'])
+  const follow = sockets[1]!.sent.find((m) => m.endpoint === 'session/follow')
+  sockets[1]!.push({ type: 'item', streamId: follow.streamId, value: 'snapshot' })
+  expect(got).toEqual(['snapshot'])
+  await wait(80)
+  expect(sockets.length).toBe(2)
+  dsh.close()
 })
 
 test('a duplex stream carries items up on its current stream id, and reopens as a new attachment after a drop', async () => {
