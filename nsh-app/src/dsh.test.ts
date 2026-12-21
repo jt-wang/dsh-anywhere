@@ -262,6 +262,30 @@ test('an answer that carries bytes comes as multipart, as DSH sends readBytes: t
   expect(v.version).toBe('v1')
 })
 
+// A connection that a NAT or proxy dropped while idle can stay open on the phone and carry nothing either way: a chat
+// opened on it stayed on Connecting… and approvals stopped coming, until the app went to the background and back.
+test('a socket that carries nothing back for a stream opened on it is dropped, and every stream reopens on a new one', async () => {
+  const sockets: FakeSocket[] = []
+  const dsh = new Dsh('http://h', 'k', { socket: (u) => { const s = new FakeSocket(u); sockets.push(s); return s }, rpcMs: 30, retryMs: 0 })
+  const got: unknown[] = []
+  dsh.stream('$events', {}, () => {})
+  sockets[0]!.open()
+  sockets[0]!.push({ type: 'item', streamId: sockets[0]!.sent[0].streamId, value: { type: 'ready', clientId: 'c1' } })
+  await wait(80) // quiet after answering is fine
+  expect(sockets.length).toBe(1)
+  dsh.stream('session/follow', {}, (v) => got.push(v)) // the link has died without a word: this open is never answered
+  await until(() => sockets.length === 2)
+  expect(sockets[0]!.readyState).toBe(3)
+  sockets[1]!.open()
+  expect(sockets[1]!.sent.map((m) => m.endpoint).sort()).toEqual(['$events', 'session/follow'])
+  const follow = sockets[1]!.sent.find((m) => m.endpoint === 'session/follow')
+  sockets[1]!.push({ type: 'item', streamId: follow.streamId, value: 'snapshot' })
+  expect(got).toEqual(['snapshot'])
+  await wait(80)
+  expect(sockets.length).toBe(2)
+  dsh.close()
+})
+
 test('a duplex stream carries items up on its current stream id, and reopens as a new attachment after a drop', async () => {
   const sockets: FakeSocket[] = []
   const dsh = new Dsh('http://h', 'k', { socket: (u) => { const s = new FakeSocket(u); sockets.push(s); return s }, retryMs: 0 })
